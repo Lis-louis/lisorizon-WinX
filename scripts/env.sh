@@ -1,11 +1,11 @@
 # 開発用：ビルドに要る道具の場所（Git Bash から `source scripts/env.sh` する）
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Visual Studio の C++ の環境（cl・link・ninja）を取り込む
-if [ -z "$VCINSTALLDIR" ]; then
+if [ -z "${VCINSTALLDIR:-}" ]; then
   while IFS='=' read -r k v; do
     case "$k" in
       Path|PATH) export PATH="$(cygpath -u -p "$v"):$PATH" ;;
-      INCLUDE|LIB|LIBPATH|VCINSTALLDIR|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir|VSINSTALLDIR|VisualStudioVersion|VCToolsVersion|WindowsSdkBinPath|WindowsSdkVerBinPath|WindowsLibPath|ExtensionSdkDir) export "$k=$v" ;;
+      INCLUDE|LIB|LIBPATH|VCINSTALLDIR|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir|VSINSTALLDIR|VisualStudioVersion|VCToolsVersion|VCToolsRedistDir|WindowsSdkBinPath|WindowsSdkVerBinPath|WindowsLibPath|ExtensionSdkDir) export "$k=$v" ;;
     esac
   done < <(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$_here/vcvars-env.ps1")" | tr -d '\r')
 fi

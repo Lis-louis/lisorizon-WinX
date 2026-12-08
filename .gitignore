@@ -30,3 +30,4 @@ rustc-ice-*.txt
 *.log
 Thumbs.db
 /app/gen/
+/app/bundle/

@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "resources": {
+      "../LICENSE": "LICENSE.txt",
+      "../BRAND_GUIDELINES.md": "BRAND_GUIDELINES.md",
+      "../THIRD_PARTY_LICENSES.txt": "THIRD_PARTY_LICENSES.txt",
+      "bundle/bin/lisorizon.exe": "bin/lisorizon.exe",
+      "bundle/msvcp140.dll": "msvcp140.dll",
+      "bundle/vcruntime140.dll": "vcruntime140.dll",
+      "bundle/vcruntime140_1.dll": "vcruntime140_1.dll",
+      "bundle/vcomp140.dll": "vcomp140.dll"
+    }
+  }
+}
