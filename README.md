@@ -166,10 +166,11 @@ lisorizon help                         # everything
 
 | Level | Starts slowing | Slowest | Pauses | Page-file writes that pause | Battery that pauses |
 |---|---|---|---|---|---|
-| Gentle | 70℃ | 82℃ | 85℃ | 2 GB | under 30% |
-| **Standard** (default) | 75℃ | 85℃ | 90℃ | 4 GB | under 20% |
-| Speed first | 88℃ | 94℃ | 95℃ | 4 GB | under 10% |
+| Gentle | 80℃ | 92℃ | 95℃ | 2 GB | under 30% |
+| **Standard** (default) | 87℃ | 97℃ | 102℃ | 4 GB | under 20% |
+| Speed first | 98℃ | 106℃ | 108℃ | 4 GB | under 10% |
 
+- Windows PCs often run hot with their fans on, so the pause temperatures are set high. CPUs have their own limit (usually 95–110℃) and slow themselves down near it; on CPUs with a lower limit, the temperatures in the table may never be reached
 - Checks the PC about once a second
 - After a pause, waits for things to settle and resumes gradually
 - Unloads idle models after the set time (10 minutes by default); the next message loads them again
