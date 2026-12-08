@@ -1,0 +1,250 @@
+//! 会話を進める（端末での 1 回分の頼みと、続けての会話）。許可は端末でたずねる
+
+use crate::term;
+use crate::L;
+use async_trait::async_trait;
+use lisorizon_core::agent::{AgentEvent, AgentHost, AgentRunner, AgentStatus, ApprovalDecision, ApprovalRequest, ModelClient, ToolContext, ToolRisk};
+use lisorizon_core::client::APIClient;
+use lisorizon_core::config::{paths, AppConfig};
+use lisorizon_core::context::TaskKind;
+use lisorizon_core::conversation::{Conversation, ConversationMode, ConversationStore, MemoryStore, StoredMessage, ToolStatus};
+use lisorizon_core::tools::{self, mcp::MCPHub};
+use parking_lot::Mutex;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+#[derive(Default)]
+struct Line {
+    thinking: bool,
+    wrote: bool,
+    told_no_tty: bool,
+}
+
+pub struct CLIHost {
+    show_thinking: bool,
+    /// たずねられないとき（端末が無い）は断る
+    interactive: bool,
+    quiet: bool,
+    line: Mutex<Line>,
+}
+
+impl CLIHost {
+    pub fn end_line(&self) {
+        let mut l = self.line.lock();
+        if l.thinking || l.wrote {
+            term::out("\n");
+            l.thinking = false;
+            l.wrote = false;
+        }
+    }
+}
+
+#[async_trait]
+impl AgentHost for CLIHost {
+    async fn approve(&self, r: ApprovalRequest) -> ApprovalDecision {
+        if !self.interactive {
+            let first = {
+                let mut l = self.line.lock();
+                !std::mem::replace(&mut l.told_no_tty, true)
+            };
+            if first {
+                term::note(&L("（端末が無いので、許可のいる操作は断ります。--approval で許す範囲を広げられます）", "(no terminal: actions that need approval are denied; see --approval)"));
+            }
+            return ApprovalDecision::Deny;
+        }
+        self.end_line();
+        term::err(&format!("{}{}", term::yellow("? "), term::bold(&r.summary)));
+        if let Some(d) = r.detail.as_deref().filter(|d| !d.is_empty()) {
+            let lines: Vec<&str> = d.lines().collect();
+            let shown = lines.iter().take(60).cloned().collect::<Vec<_>>().join("\n");
+            term::err(&if d.starts_with("--- ") { term::diff(&shown) } else { term::dim(&shown) });
+            if lines.len() > 60 {
+                term::err(&term::dim(&format!("… ({} more lines)", lines.len() - 60)));
+            }
+        }
+        let memory = r.risk == ToolRisk::Memory;
+        let options = if memory { L("[y] 許す  [n] 断る", "[y] allow  [n] deny") } else { L("[y] 許す  [a] この会話では許す  [n] 断る", "[y] allow  [a] allow for this session  [n] deny") };
+        loop {
+            let prompt = term::dim(&options) + " ";
+            let Some(a) = tokio::task::spawn_blocking(move || term::ask(&prompt)).await.ok().flatten() else { return ApprovalDecision::Deny };
+            match a.trim().to_lowercase().as_str() {
+                "y" | "yes" | "はい" => return ApprovalDecision::Allow,
+                "a" | "always" if !memory => return ApprovalDecision::AllowForConversation,
+                "n" | "no" | "" | "いいえ" => return ApprovalDecision::Deny,
+                _ => {}
+            }
+        }
+    }
+
+    async fn handle(&self, e: AgentEvent) {
+        if self.quiet {
+            return;
+        }
+        match e {
+            AgentEvent::Delta { text, thinking } => {
+                let mut l = self.line.lock();
+                if !thinking.is_empty() && self.show_thinking {
+                    if !l.thinking {
+                        term::out(&term::dim(&format!("[{}] ", L("考え中", "thinking"))));
+                        l.thinking = true;
+                    }
+                    term::out(&term::dim(&thinking));
+                }
+                if !text.is_empty() {
+                    if l.thinking {
+                        term::out("\n");
+                        l.thinking = false;
+                    }
+                    term::out(&text);
+                    l.wrote = true;
+                }
+            }
+            AgentEvent::Append(m) if m.role == "tool" => {
+                self.end_line();
+                let status = m.tool_use.as_ref().map(|u| u.status);
+                let mark = match status {
+                    Some(ToolStatus::Done) => term::green("•"),
+                    Some(ToolStatus::Denied) => term::yellow("✗"),
+                    _ => term::red("!"),
+                };
+                let summary = m.tool_use.as_ref().map(|u| u.summary.clone()).or(m.tool_name.clone()).unwrap_or_default();
+                term::err(&format!("{mark} {summary}"));
+                if let (Some(d), Some(ToolStatus::Done)) = (m.tool_use.as_ref().and_then(|u| u.diff.clone()).filter(|d| !d.is_empty()), status) {
+                    let lines: Vec<&str> = d.lines().collect();
+                    let more = if lines.len() > 30 { term::dim(&format!("\n… ({} more lines)", lines.len() - 30)) } else { String::new() };
+                    term::err(&(term::diff(&lines[..lines.len().min(30)].join("\n")) + &more));
+                }
+                if status == Some(ToolStatus::Failed) {
+                    term::err(&term::dim(&m.text.chars().take(300).collect::<String>()));
+                }
+            }
+            AgentEvent::Status(AgentStatus::Compacting) => {
+                self.end_line();
+                term::note(&L("（会話を要約して縮めています…）", "(summarizing earlier messages…)"));
+            }
+            _ => {}
+        }
+    }
+}
+
+pub struct Session {
+    pub config: AppConfig,
+    pub client: Arc<APIClient>,
+    pub store: ConversationStore,
+    pub memory: Arc<MemoryStore>,
+    pub mcp: MCPHub,
+    pub conversation: Conversation,
+    pub allowed: HashSet<String>,
+    pub host: Arc<CLIHost>,
+}
+
+/// Ctrl-C：生成中なら止める
+pub static STOP: std::sync::OnceLock<Arc<Notify>> = std::sync::OnceLock::new();
+pub static GENERATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Session {
+    pub fn new(config: AppConfig, client: APIClient, conversation: Conversation, interactive: bool, quiet: bool) -> Self {
+        let host = Arc::new(CLIHost { show_thinking: config.cli.show_thinking, interactive, quiet, line: Mutex::new(Line::default()) });
+        Session {
+            config,
+            client: Arc::new(client),
+            store: ConversationStore::new(paths::conversations()),
+            memory: Arc::new(MemoryStore::new(paths::memory())),
+            mcp: MCPHub::new(),
+            conversation,
+            allowed: HashSet::new(),
+            host,
+        }
+    }
+
+    pub fn context(&self) -> ToolContext {
+        let mut cfg = self.config.clone();
+        if let Some(a) = self.conversation.approval {
+            cfg.agent.approval = a;
+        }
+        ToolContext {
+            mode: self.conversation.mode,
+            workspace: self.conversation.workspace.as_ref().map(PathBuf::from),
+            folders: cfg.agent.folders.iter().map(PathBuf::from).collect(),
+            memory: if cfg.chat.memory { Some(self.memory.clone()) } else { None },
+            config: cfg,
+        }
+    }
+
+    /// 1 つの発言を送って、答え終わるまで待つ。Ctrl-C で止める
+    pub async fn send(&mut self, message: StoredMessage) -> anyhow::Result<()> {
+        let ctx = self.context();
+        let use_tools = self.conversation.tools.unwrap_or(self.config.agent.tools);
+        let mcp_tools = if use_tools { self.mcp.tools(&self.config.agent.mcp).await } else { vec![] };
+        for (name, p) in self.mcp.problems().await {
+            term::note(&format!("MCP {name}: {p}"));
+        }
+        let tools = if use_tools { tools::tools_for(&ctx, mcp_tools) } else { vec![] };
+        let mut runner = AgentRunner::new(self.client.clone(), tools, ctx, self.host.clone());
+        runner.allowed = self.allowed.clone();
+        let stop = STOP.get_or_init(|| Arc::new(Notify::new())).clone();
+        let watch = tokio::spawn(watch_protection(self.client.clone(), self.host.clone()));
+        GENERATING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let result = tokio::select! {
+            r = runner.send(message, self.conversation.clone()) => Some(r),
+            _ = stop.notified() => None,
+        };
+        GENERATING.store(false, std::sync::atomic::Ordering::SeqCst);
+        watch.abort();
+        self.allowed = runner.allowed.clone();
+        self.host.end_line();
+        match result {
+            Some(Ok(c)) => {
+                self.conversation = c;
+                self.save();
+                Ok(())
+            }
+            Some(Err(e)) => Err(e),
+            None => {
+                term::note(&L("（止めました）", "(stopped)"));
+                Ok(())
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        if self.config.chat.save_history && !self.conversation.messages.is_empty() {
+            let _ = self.store.save(&self.conversation);
+        }
+    }
+
+    pub async fn compact(&mut self) -> anyhow::Result<()> {
+        let runner = AgentRunner::new(self.client.clone(), vec![], self.context(), self.host.clone());
+        let task = if self.conversation.mode == ConversationMode::Work { TaskKind::Work } else { TaskKind::Chat };
+        let limit = self.client.context_limit(self.conversation.model.as_deref(), task).await;
+        match runner.summarize(&self.conversation, limit, true).await? {
+            Some((summary, ids)) => {
+                self.conversation.apply(&AgentEvent::Compacted { summary: summary.clone(), ids });
+                self.save();
+                term::note(&(L("会話を要約しました：", "Summarized:") + "\n" + &summary));
+            }
+            None => term::note(&L("縮めるほどの会話がありません。", "Nothing to shorten yet.")),
+        }
+        Ok(())
+    }
+}
+
+/// 保護で止まっていたら知らせる
+async fn watch_protection(client: Arc<APIClient>, host: Arc<CLIHost>) {
+    let mut told = false;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let Ok(s) = client.get("/api/v1/status").await else { continue };
+        let paused = s["protection"]["state"].as_str() == Some("paused");
+        if paused && !told {
+            host.end_line();
+            term::note(&L("（PC の保護のため一時停止中です。落ち着いたら続けます）", "(paused to protect your PC; it will continue once things settle)"));
+            told = true;
+        }
+        if !paused {
+            told = false;
+        }
+    }
+}
