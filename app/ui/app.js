@@ -133,14 +133,19 @@ let footerKey = '';
 function renderFooter() {
   const { d, color, pct } = protectionLook();
   const chip = S.reading.chipC;
-  const key = JSON.stringify([d, chip, S.update, LANG]);
+  const key = JSON.stringify([d, chip, S.update, S.updateReady, S.updateDownloading, LANG]);
   if (key === footerKey) return;
   footerKey = key;
   const f = $('side-footer');
   f.replaceChildren(
-    S.update
-      ? h('button.update-btn', { title: L('ダウンロードのページを開きます', 'Opens the download page'), onclick: () => invoke('open_release') }, icon('down'), L(`新しい版 ${S.update.version} を入手`, `Get Version ${S.update.version}`))
-      : null,
+    !S.update
+      ? null
+      : S.updateReady
+        ? h('button.update-btn', { title: L('アプリを終えて新しい版を入れ、開き直します。終了したときにも入ります。', 'Quits, installs the new version and reopens. It is also installed when you quit.'), onclick: () => invoke('install_update') },
+            icon('down'), L(`再起動して ${S.update.version} にアップデート`, `Restart to Update to ${S.update.version}`))
+        : S.updateDownloading
+          ? h('button.update-btn', { disabled: true }, h('div.spinner'), L(`新しい版 ${S.update.version} を準備中…`, `Preparing Version ${S.update.version}…`))
+          : h('button.update-btn', { title: L('ダウンロードのページを開きます', 'Opens the download page'), onclick: () => invoke('open_release') }, icon('down'), L(`新しい版 ${S.update.version} を入手`, `Get Version ${S.update.version}`)),
     h(
       'div.footer-row',
       h(

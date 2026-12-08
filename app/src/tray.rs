@@ -44,7 +44,13 @@ pub fn create(handle: &AppHandle) -> tauri::Result<()> {
                 "unload" => {
                     tauri::async_runtime::spawn(async move { app.unload_all().await });
                 }
-                "update" => app.open_release(),
+                "update" => {
+                    if app.ui.lock().update_ready.is_some() {
+                        app.install_update_now();
+                    } else {
+                        app.open_release();
+                    }
+                }
                 "quit" => crate::quit(h),
                 _ => {}
             }
@@ -76,7 +82,13 @@ pub fn update(app: &Arc<App>) {
         let api = if ui.server_on { format!("API: http://127.0.0.1:{port}/v1") } else { say("API は止まっています", "API is off") };
         let ready: Vec<String> = ui.loaded.iter().filter(|m| !m.loading).map(|m| m.name.clone()).collect();
         let models = if ready.is_empty() { say("読み込んだモデルはありません", "No models loaded") } else { ready.join(", ") };
-        let update = ui.update.as_ref().map(|u| say(&format!("新しい版 {} を入手…", u.version), &format!("Get Version {}…", u.version)));
+        let update = ui.update.as_ref().map(|u| {
+            if ui.update_ready.is_some() {
+                say(&format!("再起動して {} にアップデート", u.version), &format!("Restart to Update to {}", u.version))
+            } else {
+                say(&format!("新しい版 {} を入手…", u.version), &format!("Get Version {}…", u.version))
+            }
+        });
         (speed, api, models, update, ui.server_on, !ui.loaded.is_empty())
     };
     let key = format!("{speed}|{api}|{models}|{update:?}|{on}|{any}");

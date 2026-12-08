@@ -32,6 +32,9 @@ use tokio::sync::{oneshot, Notify};
 use uuid::Uuid;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 終わったあとに入れるインストーラー（インストーラー、アプリ、開き直すか）
+pub static UPDATE_ON_EXIT: Mutex<Option<(PathBuf, PathBuf, bool)>> = Mutex::new(None);
 /// PC のメモリのこの割合以上を使うモデルは、1 つだけ動かす（最低限の保護。設定では変えない）
 pub const LARGE_SHARE: f64 = 0.4;
 
@@ -94,6 +97,9 @@ pub struct Ui {
     pub mcp_problems: HashMap<String, String>,
     pub update: Option<Release>,
     pub checking_update: bool,
+    /// 取ってきて確かめた、新しい版のインストーラー
+    pub update_ready: Option<PathBuf>,
+    pub update_downloading: bool,
     pub open_at_login: bool,
     pub settings_tab: String,
     allowed: HashMap<Uuid, HashSet<String>>,
@@ -176,6 +182,8 @@ impl App {
             mcp_problems: HashMap::new(),
             update: None,
             checking_update: false,
+            update_ready: None,
+            update_downloading: false,
             open_at_login: login::is_on(),
             settings_tab: "general".into(),
             allowed: HashMap::new(),
@@ -481,12 +489,17 @@ impl App {
         }
         let result = updates::latest(VERSION).await;
         let mut notify = None;
+        let mut prepare = None;
         {
             let mut ui = self.ui.lock();
             ui.checking_update = false;
             match result {
                 Ok(Some(r)) if updates::is_newer(&r.version, VERSION) => {
-                    if manual {
+                    let auto = ui.config.general.auto_update && r.installer.is_some() && crate::updater::installed().is_some();
+                    if auto {
+                        // 取ってきて確かめてから知らせる
+                        prepare = Some(r.clone());
+                    } else if manual {
                         ui.error = Some(say(
                             &format!("新しい版 {} が出ています。左の欄の下の案内から入手できます。", r.version),
                             &format!("Version {} is available. Get it from the button at the bottom of the sidebar.", r.version),
@@ -494,10 +507,14 @@ impl App {
                     } else {
                         notify = Some(r.clone());
                     }
+                    if ui.update.as_ref().map(|u| &u.version) != Some(&r.version) {
+                        ui.update_ready = None;
+                    }
                     ui.update = Some(r);
                 }
                 Ok(_) => {
                     ui.update = None;
+                    ui.update_ready = None;
                     if manual {
                         ui.error = Some(say(&format!("最新の版です（{VERSION}）。"), &format!("You're up to date ({VERSION}).")));
                     }
@@ -514,13 +531,75 @@ impl App {
             }
         }
         if let Some(r) = notify {
-            self.notify_update(&r);
+            self.notify_update(&r, false);
+        }
+        self.emit_state();
+        if let Some(r) = prepare {
+            self.prepare_update(r, manual).await;
+        }
+    }
+
+    /// 新しい版のインストーラーを取ってきて、SHA-256 を確かめる
+    async fn prepare_update(self: &Arc<Self>, r: Release, manual: bool) {
+        let Some(installer) = r.installer.clone() else { return };
+        {
+            let mut ui = self.ui.lock();
+            if ui.update_downloading || ui.update_ready.is_some() {
+                return;
+            }
+            ui.update_downloading = true;
+        }
+        self.emit_state();
+        let result = updates::download(&installer, &crate::updater::folder(), VERSION).await;
+        {
+            let mut ui = self.ui.lock();
+            ui.update_downloading = false;
+            match &result {
+                Ok(path) => ui.update_ready = Some(path.clone()),
+                Err(e) => {
+                    eprintln!("update download failed: {e:#}");
+                    // 取れなかったときは、ダウンロードのページを案内する
+                    if manual {
+                        ui.error = Some(say(
+                            &format!("新しい版 {} を取ってこられませんでした。左の欄の下の案内から、ダウンロードのページを開けます。", r.version),
+                            &format!("Couldn't download version {}. Open the download page from the button at the bottom of the sidebar.", r.version),
+                        ));
+                    }
+                }
+            }
+        }
+        if result.is_ok() && manual {
+            self.ui.lock().error = Some(say(
+                &format!("新しい版 {} を入れる準備ができました。終了したときに入れます。左の欄の下のボタンで、今すぐ入れることもできます。", r.version),
+                &format!("Version {} is ready. It will be installed when you quit, or install it now from the button at the bottom of the sidebar.", r.version),
+            ));
+        } else if result.is_ok() {
+            self.notify_update(&r, true);
+        } else if !manual {
+            self.notify_update(&r, false);
         }
         self.emit_state();
     }
 
-    /// Windows の通知で知らせる。同じ版は一度だけ
-    fn notify_update(&self, r: &Release) {
+    /// 終了するときに入れるインストーラー（自動アップデートがオンで、用意ができているとき）
+    pub fn pending_installer(&self) -> Option<PathBuf> {
+        let ui = self.ui.lock();
+        if !ui.config.general.auto_update {
+            return None;
+        }
+        ui.update_ready.clone().filter(|p| p.is_file())
+    }
+
+    /// 今すぐ入れる：アプリを終えて、入れたあとに開き直す
+    pub fn install_update_now(&self) {
+        let Some(path) = self.ui.lock().update_ready.clone().filter(|p| p.is_file()) else { return };
+        let Some(exe) = crate::updater::installed() else { return };
+        UPDATE_ON_EXIT.lock().replace((path, exe, true));
+        crate::quit(&self.handle);
+    }
+
+    /// Windows の通知で知らせる。同じ版は一度だけ。`ready` なら、取ってきて入れられるようになったこと
+    fn notify_update(&self, r: &Release, ready: bool) {
         let mut m = self.memo.lock();
         if m.notified_version == r.version {
             return;
@@ -531,7 +610,14 @@ impl App {
             .notification()
             .builder()
             .title(say("lisorizon-winX の新しい版が出ました", "A new version of lisorizon-winX is available"))
-            .body(say(&format!("{} を入れられます。左の欄の下から、ダウンロードのページを開けます。", r.name), &format!("{} is ready. Open the download page from the bottom of the sidebar.", r.name)))
+            .body(if ready {
+                say(
+                    &format!("{} を入れる準備ができました。終了したときに入れます。左の欄の下のボタンで、今すぐ入れることもできます。", r.name),
+                    &format!("{} is ready. It will be installed when you quit, or install it now from the bottom of the sidebar.", r.name),
+                )
+            } else {
+                say(&format!("{} を入れられます。左の欄の下から、ダウンロードのページを開けます。", r.name), &format!("{} is available. Open the download page from the bottom of the sidebar.", r.name))
+            })
             .show()
             .is_ok();
         if ok {
@@ -1332,6 +1418,9 @@ impl App {
                 "mcpProblems": ui.mcp_problems,
                 "update": ui.update,
                 "checkingUpdate": ui.checking_update,
+                "updateReady": ui.update_ready.is_some(),
+                "updateDownloading": ui.update_downloading,
+                "canAutoUpdate": crate::updater::installed().is_some(),
                 "openAtLogin": ui.open_at_login,
                 "keys": keys,
                 "download": self.downloader.state.lock().as_ref().filter(|s| !s.done && s.error.is_none()).map(|s| json!({"model": s.model, "progress": s.progress})),

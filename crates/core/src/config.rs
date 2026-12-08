@@ -75,10 +75,12 @@ pub struct General {
     pub keep_running: bool,
     /// 新しい版が出たら知らせる（1 日に 1 回、GitHub に問い合わせる）
     pub check_updates: bool,
+    /// 新しい版を自動で取ってきて、次に終了したときに入れる
+    pub auto_update: bool,
 }
 impl Default for General {
     fn default() -> Self {
-        General { keep_running: false, check_updates: true }
+        General { keep_running: false, check_updates: true, auto_update: true }
     }
 }
 

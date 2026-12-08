@@ -188,7 +188,7 @@ function openSettings() {
   sheetRender = () => {
     // 打っている途中の入力は描き直さない
     if (box.contains(document.activeElement) && document.activeElement.matches('input[type=text], input[type=password], input[type=number], textarea')) return;
-    const k = JSON.stringify([tab, S.config, S.keys, S.memoryItems, S.mcpProblems, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
+    const k = JSON.stringify([tab, S.config, S.keys, S.memoryItems, S.mcpProblems, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
     if (k !== key) {
       key = k;
       draw();
@@ -209,12 +209,18 @@ const PANES = {
       ]),
       section(L('アップデート', 'Updates'), [
         line(L('新しい版が出たら知らせる', 'Notify me when a new version is available'), toggle(g.checkUpdates, (v) => setConfig((c) => (c.general.checkUpdates = v)))),
+        line(L('新しい版を自動で入れる', 'Install new versions automatically'), toggle(g.autoUpdate, (v) => setConfig((c) => (c.general.autoUpdate = v)))),
+        note(S.canAutoUpdate
+          ? L('新しい版を取ってきて、アプリを終了したときに入れます。設定・会話・モデルはそのまま残ります。', 'New versions are downloaded and installed when you quit the app. Settings, conversations and models stay.')
+          : L('インストーラーで入れたアプリだけが、自動で入れ替わります。', 'Only an app installed with the installer updates itself.')),
         line(h('span.secondary', L(`いまの版：${S.version}`, `Current version: ${S.version}`)),
-          S.checkingUpdate ? h('div.spinner') : null,
-          S.update ? h('button.btn', { onclick: () => invoke('open_release') }, L(`${S.update.version} を入手…`, `Get ${S.update.version}…`)) : null,
+          S.checkingUpdate || S.updateDownloading ? h('div.spinner') : null,
+          S.updateReady
+            ? h('button.btn.primary', { onclick: () => invoke('install_update') }, L(`再起動して ${S.update.version} に`, `Restart to ${S.update.version}`))
+            : S.update && !S.updateDownloading ? h('button.btn', { onclick: () => invoke('open_release') }, L(`${S.update.version} を入手…`, `Get ${S.update.version}…`)) : null,
           h('button.btn', { disabled: S.checkingUpdate, onclick: () => invoke('check_updates') }, L('今すぐ確かめる', 'Check Now'))),
-        note(L('1 日に 1 回、GitHub に最新の版を問い合わせます。送るのはアプリの名前と版だけです。自動では入れ替えません。知らせを押すとダウンロードのページが開くので、そこから入れてください。',
-          'Once a day, the app asks GitHub for the latest version. It sends only the app\'s name and version. Nothing is installed automatically: open the download page from the notice.')),
+        note(L('1 日に 1 回、GitHub に最新の版を問い合わせます。送るのはアプリの名前と版だけです。インストーラーは GitHub から取り、GitHub が示す SHA-256 と合うものだけを入れます。',
+          'Once a day, the app asks GitHub for the latest version. It sends only the app\'s name and version. The installer comes from GitHub and is used only if it matches the SHA-256 GitHub reports.')),
       ]),
       section(L('設定のファイル', 'Settings file'), [
         line(L('場所', 'Location'), h('span.val.mono.selectable', { style: { fontSize: '11.5px' }, title: S.configPath }, S.configPath)),

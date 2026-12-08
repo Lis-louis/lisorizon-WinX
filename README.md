@@ -55,10 +55,11 @@ Work in progress.
 > If you trust where you got it, click **More info → Run anyway**.
 > PCs managed by a company or school may not allow it. You can also build it yourself.
 
-**Updates**: once a day the app asks GitHub for the latest version (it sends only the app's name and version).
-When a new version is out, you'll see a Windows notification and a button at the bottom of the sidebar that opens the download page.
-Run the new installer to replace the app. Settings, conversations and models stay.
-To turn the check off or check now, use Settings → General.
+**Updates (automatic)**: once a day the app asks GitHub for the latest version (it sends only the app's name and version).
+When a new version is out, the app downloads its installer and checks it against the SHA-256 GitHub reports.
+When it's ready you'll get a Windows notification, and **it's installed silently when you quit the app**.
+"Restart to Update to …" at the bottom of the sidebar installs it now and reopens the app. Settings, conversations and models stay.
+To stop automatic installs, turn off "Install new versions automatically" in Settings → General (you'll then only be notified, with a link to the download page).
 
 Uninstall: remove lisorizon-winX in **Settings → Apps → Installed apps**. Downloaded models, settings and conversations stay
 (`%LOCALAPPDATA%\lisorizon-winX`). Delete that folder too if you don't need them.

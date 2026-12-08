@@ -279,3 +279,5 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); margin: 0
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--tertiary); border-radius: 5px; border: 3px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+.update-btn:disabled { opacity: .8; cursor: default; }
+.update-btn .spinner { width: 12px; height: 12px; }

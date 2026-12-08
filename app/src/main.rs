@@ -6,6 +6,7 @@ mod commands;
 mod login;
 mod state;
 mod tray;
+mod updater;
 
 use state::App;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,8 +60,15 @@ pub fn quit(h: &AppHandle) {
     let app = h.state::<Arc<App>>().inner().clone();
     let h = h.clone();
     tauri::async_runtime::spawn(async move {
+        // 新しい版の用意ができていれば、終わったあとに入れる（「今すぐ」のときは開き直す）
+        let pending = state::UPDATE_ON_EXIT.lock().take().or_else(|| Some((app.pending_installer()?, updater::installed()?, false)));
         app.shutdown().await;
         state::remove_running();
+        if let Some((installer, exe, relaunch)) = pending {
+            if let Err(e) = updater::install_after_exit(&installer, &exe, relaunch) {
+                eprintln!("couldn't start the update: {e}");
+            }
+        }
         h.exit(0);
     });
 }
@@ -147,6 +155,7 @@ fn main() {
             commands::update_key,
             commands::clear_new_key,
             commands::check_updates,
+            commands::install_update,
             commands::open_link,
             commands::open_release,
             commands::set_open_at_login,

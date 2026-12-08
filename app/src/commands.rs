@@ -193,6 +193,11 @@ pub async fn check_updates(app: S<'_>) -> Result<(), ()> {
     app.inner().check_for_updates(true).await;
     Ok(())
 }
+/// 用意のできた新しい版を今すぐ入れる（アプリを終えて、入れたあとに開き直す）
+#[tauri::command]
+pub fn install_update(app: S) {
+    app.inner().install_update_now();
+}
 /// 返事の中の住所を開く（https だけ）
 #[tauri::command]
 pub fn open_link(url: String) {
