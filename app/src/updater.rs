@@ -20,45 +20,45 @@ fn quoted(p: &Path) -> String {
     format!("'{}'", p.display().to_string().replace('\'', "''"))
 }
 
-/// このアプリが終わるのを待ってから、インストーラーを窓なしで動かす。
-/// 入れる場所はいまのアプリのフォルダ。`relaunch` なら入れたあとに開く
-pub fn install_after_exit(installer: &Path, exe: &Path, relaunch: bool) -> std::io::Result<()> {
+/// このアプリが終わるのを待ってから、インストーラーを窓なしで動かす PowerShell の文。
+/// 入れる場所はいまのアプリのフォルダ。`relaunch` なら入れたあとに開く。結果は updates\update.log に残す
+fn script(installer: &Path, exe: &Path, relaunch: bool, pid: u32) -> String {
     let dir = exe.parent().unwrap_or(Path::new("."));
-    let mut script = format!(
+    let name = installer.file_name().map(|n| n.to_string_lossy().replace('\'', "")).unwrap_or_default();
+    let mut s = format!(
         "$ErrorActionPreference='SilentlyContinue'; Wait-Process -Id {pid} -Timeout 120; \
-         Start-Process -FilePath {inst} -ArgumentList '/S',{dest} -Wait",
-        pid = std::process::id(),
+         $p = Start-Process -FilePath {inst} -ArgumentList '/S',{dest} -Wait -PassThru; \
+         Add-Content -Path {log} -Value ((Get-Date -Format s) + ' {name} exit code ' + $p.ExitCode)",
         inst = quoted(installer),
         // NSIS の /D= は最後に、引用符なしで書く
         dest = quoted(Path::new(&format!("/D={}", dir.display()))),
+        log = quoted(&folder().join("update.log")),
     );
     if relaunch {
-        script += &format!("; Start-Process -FilePath {}", quoted(exe));
+        s += &format!("; Start-Process -FilePath {}", quoted(exe));
     }
+    s
+}
+
+pub fn install_after_exit(installer: &Path, exe: &Path, relaunch: bool) -> std::io::Result<()> {
+    let s = script(installer, exe, relaunch, std::process::id());
     let mut c = std::process::Command::new("powershell.exe");
-    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &script]);
+    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &s]);
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // 窓を出さず、アプリが終わっても動き続ける
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        c.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB);
-    }
-    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    match c.spawn() {
-        Ok(_) => Ok(()),
-        // ジョブから抜けられないときは、抜けずに動かす
-        Err(_) => {
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(0x0800_0000 | 0x0000_0008);
-            }
-            c.spawn().map(|_| ())
+        // 窓を出さず、アプリが終わっても動き続ける（DETACHED_PROCESS にすると PowerShell が動かない）
+        c.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        if c.spawn().is_ok() {
+            return Ok(());
         }
+        // ジョブから抜けられないときは、抜けずに動かす
+        c.creation_flags(CREATE_NO_WINDOW);
     }
+    c.spawn().map(|_| ())
 }
 
 #[cfg(test)]
@@ -68,5 +68,14 @@ mod tests {
     #[test]
     fn quotes_paths_for_powershell() {
         assert_eq!(quoted(Path::new(r"C:\Users\O'Neil\a.exe")), r"'C:\Users\O''Neil\a.exe'");
+    }
+
+    #[test]
+    fn script_waits_installs_and_relaunches() {
+        let s = script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), true, 42);
+        assert!(s.starts_with("$ErrorActionPreference='SilentlyContinue'; Wait-Process -Id 42"));
+        assert!(s.contains(r"Start-Process -FilePath 'C:\u\setup.exe' -ArgumentList '/S','/D=C:\app' -Wait -PassThru"));
+        assert!(s.ends_with(r"; Start-Process -FilePath 'C:\app\lisorizon-winX.exe'"));
+        assert!(!script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), false, 42).contains("lisorizon-winX.exe'"));
     }
 }
