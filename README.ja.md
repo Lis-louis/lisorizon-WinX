@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Assets/app-icon.png" width="128" alt="lisorizon-winX アイコン">
+  <img src="assets/app-icon.png" width="128" alt="lisorizon-winX アイコン">
 </p>
 
 <h1 align="center">lisorizon-winX — PC を守ることを優先するローカル AI</h1>
@@ -280,7 +280,7 @@ crates/engine/   llama.cpp で AI を動かす、センサー、OpenAI 互換の
 app/             アプリ（Tauri）。app/ui が画面
 cli/             CLI（lisorizon コマンド）
 scripts/         ビルドと配布用の道具
-Assets/          アイコンと lisorizon のロゴ
+assets/          アイコンと lisorizon のロゴ
 ```
 
 ## ライセンス
@@ -289,8 +289,8 @@ Assets/          アイコンと lisorizon のロゴ
 
 | 対象 | ライセンス |
 |---|---|
-| コード（`crates/`、`app/`、`cli/`、`scripts/`）とアプリのアイコン（`Assets/app-icon.png`） | [MIT License](LICENSE) |
-| **lisorizon のロゴ**（`Assets/lisorizon_logo.png`） | **MIT ではなく独自ライセンス**：[ロゴの利用ガイドライン](BRAND_GUIDELINES.md#日本語) |
+| コード（`crates/`、`app/`、`cli/`、`scripts/`）とアプリのアイコン（`assets/app-icon.png`） | [MIT License](LICENSE) |
+| **lisorizon のロゴ**（`assets/lisorizon_logo.png`） | **MIT ではなく独自ライセンス**：[ロゴの利用ガイドライン](BRAND_GUIDELINES.md#日本語) |
 | アプリが使っている部品 | [それぞれのライセンス](THIRD_PARTY_LICENSES.txt)（MIT、Apache 2.0 など） |
 | AI モデル | 含まれていません。条件はモデルごとに違います |
 

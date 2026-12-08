@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Assets/app-icon.png" width="128" alt="lisorizon-winX icon">
+  <img src="assets/app-icon.png" width="128" alt="lisorizon-winX icon">
 </p>
 
 <h1 align="center">lisorizon-winX — local AI that puts your PC first</h1>
@@ -280,7 +280,7 @@ crates/engine/   runs AI with llama.cpp, sensors, the OpenAI-compatible API serv
 app/             the app (Tauri); the UI is in app/ui
 cli/             the CLI (the lisorizon command)
 scripts/         build and packaging tools
-Assets/          icon and the lisorizon logo
+assets/          icon and the lisorizon logo
 ```
 
 ## License
@@ -289,8 +289,8 @@ Assets/          icon and the lisorizon logo
 
 | What | License |
 |---|---|
-| Code (`crates/`, `app/`, `cli/`, `scripts/`) and the app icon (`Assets/app-icon.png`) | [MIT License](LICENSE) |
-| **The lisorizon logo** (`Assets/lisorizon_logo.png`) | **Not MIT; its own license**: [Logo guidelines](BRAND_GUIDELINES.md#english) |
+| Code (`crates/`, `app/`, `cli/`, `scripts/`) and the app icon (`assets/app-icon.png`) | [MIT License](LICENSE) |
+| **The lisorizon logo** (`assets/lisorizon_logo.png`) | **Not MIT; its own license**: [Logo guidelines](BRAND_GUIDELINES.md#english) |
 | Components the app uses | [Their own licenses](THIRD_PARTY_LICENSES.txt) (MIT, Apache 2.0 and others) |
 | AI models | Not included. Terms differ for each model |
 
