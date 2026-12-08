@@ -336,7 +336,6 @@ impl ModelPool {
                     let n_ctx = limit + MAX_OUTPUT / 2;
                     let want_vision = (p.vision)(name).unwrap_or(true);
                     let opts = LoadOptions { name: name.to_string(), path: info.path.clone(), mmproj: if want_vision { info.mmproj.clone() } else { None }, gpu: p.gpu, n_ctx };
-                    let small = context::FLOOR + MAX_OUTPUT / 2;
                     let mut result = Engine::load(opts.clone(), self.gate.clone(), cancel.clone()).await;
                     let alive = || !cancel.load(Ordering::SeqCst) && self.state.lock().slots.contains_key(name);
                     // 読み込めなかったら（メモリの少ない PC・GPU のメモリが足りないとき）：
@@ -353,10 +352,11 @@ impl ModelPool {
                             result = Engine::load(LoadOptions { n_ctx, ..opts.clone() }, self.gate.clone(), cancel.clone()).await;
                         }
                     }
-                    // 2. 短い会話の長さで、もう一度
-                    if result.is_err() && n_ctx > small && alive() {
-                        eprintln!("loading {name} failed; retrying with {small} tokens");
-                        result = Engine::load(LoadOptions { n_ctx: small, ..opts }, self.gate.clone(), cancel.clone()).await;
+                    // （短い会話の長さ・小さい作業用のメモリでのやり直しは、Engine::load の中でする）
+                    // 2. GPU のメモリが足りないときは、CPU で動かす（遅いが、PC のメモリで動く）
+                    if result.is_err() && opts.gpu && alive() {
+                        eprintln!("loading {name} on the GPU failed; retrying on the CPU");
+                        result = Engine::load(LoadOptions { gpu: false, ..opts }, self.gate.clone(), cancel.clone()).await;
                     }
                     match result {
                         Ok(engine) => {

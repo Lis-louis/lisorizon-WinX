@@ -268,6 +268,10 @@ fn worker(opts: LoadOptions, cancel: Arc<AtomicBool>, rx: std_mpsc::Receiver<Cmd
     let b = backend();
     let c = cancel.clone();
     let mut mp = LlamaModelParams::default().with_n_gpu_layers(if opts.gpu { 999 } else { 0 });
+    if !opts.gpu {
+        // GPU を一切使わない（装置の一覧を空にする。GPU の作業用のメモリも取らない）
+        mp = mp.with_devices(&[]).unwrap_or_else(|_| LlamaModelParams::default().with_n_gpu_layers(0));
+    }
     mp = mp.with_progress_callback(move |_| !c.load(Ordering::SeqCst));
     let model = match LlamaModel::load_from_file(b, &opts.path, &mp) {
         Ok(m) => m,
@@ -277,21 +281,39 @@ fn worker(opts: LoadOptions, cancel: Arc<AtomicBool>, rx: std_mpsc::Receiver<Cmd
             return;
         }
     };
-    let n_ctx = opts.n_ctx.clamp(512, model.n_ctx_train().max(512));
+    let wanted = opts.n_ctx.clamp(512, model.n_ctx_train().max(512));
     let vision_wanted = opts.mmproj.is_some();
     let batch = if vision_wanted { 2048 } else { 512 };
-    let cp = LlamaContextParams::default()
-        .with_n_ctx(NonZeroU32::new(n_ctx))
-        .with_n_batch(batch)
-        .with_n_ubatch(batch)
-        .with_n_threads(threads())
-        .with_n_threads_batch(threads());
-    let mut ctx = match model.new_context(b, cp) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = ready.send(Err(anyhow::anyhow!("could not prepare the model's memory ({n_ctx} tokens): {e}")));
-            return;
+    // 記憶と作業用のメモリが取れなければ、小さくしてやり直す（モデルは読み直さない）。
+    // 作業用のメモリは、一度に計算する字句の数（batch）×語彙の大きさで決まり、Gemma 4 では 1〜2 GB にもなる
+    let mut tries = vec![(wanted, batch), (wanted, 512), (wanted.min(8_192), 512), (wanted.min(4_096), 256)];
+    tries.dedup();
+    let mut made = None;
+    let mut last = String::new();
+    for (n_ctx, batch) in tries {
+        if cancel.load(Ordering::SeqCst) {
+            break;
         }
+        let cp = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(n_ctx))
+            .with_n_batch(batch)
+            .with_n_ubatch(batch)
+            .with_n_threads(threads())
+            .with_n_threads_batch(threads());
+        match model.new_context(b, cp) {
+            Ok(c) => {
+                made = Some((c, n_ctx));
+                break;
+            }
+            Err(e) => {
+                tracing::warn!("could not prepare {n_ctx} tokens with batch {batch}: {e}");
+                last = format!("could not prepare the model's memory ({n_ctx} tokens): {e}");
+            }
+        }
+    }
+    let Some((mut ctx, n_ctx)) = made else {
+        let _ = ready.send(Err(anyhow::anyhow!(if cancel.load(Ordering::SeqCst) { "cancelled".to_string() } else { last })));
+        return;
     };
     let mut mtmd = None;
     if let Some(p) = &opts.mmproj {
@@ -339,10 +361,10 @@ fn worker(opts: LoadOptions, cancel: Arc<AtomicBool>, rx: std_mpsc::Receiver<Cmd
             }
         }
     }
+    // 作った順の逆に片付ける（モデルは、関数の終わりで最後に片付く）
     drop(state);
     drop(mtmd);
     drop(ctx);
-    drop(model);
 }
 
 enum Stop {
