@@ -545,6 +545,12 @@ function splash() {
   if (cv.classList.contains('on')) return;
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const logo = new Image();
+  // ロゴがなければ（改変したアプリなど）、起動画面は出さない
+  logo.onerror = () => {
+    cancelAnimationFrame(raf);
+    cv.classList.remove('on');
+    cv.style.opacity = 0;
+  };
   logo.src = 'lisorizon_logo.png';
   const length = still ? 1.2 : 3.0;
   let start = performance.now(), out = null, raf = 0;
