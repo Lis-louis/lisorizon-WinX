@@ -169,9 +169,11 @@ impl ModelPool {
         drop(s);
         let shape: Option<ModelShape> = engine.as_ref().and_then(|e| e.shape.clone()).or_else(|| lisorizon_core::gguf::GgufInfo::read(&info.path).ok().and_then(|g| g.shape()));
         let mut budget = p.budget_gb;
-        if engine.is_some() {
+        if let Some(e) = &engine {
             if let Some(free) = (p.available)() {
-                budget = budget.min(used + (free - sched::RESERVE_GB).max(0.0));
+                // 読み込んだモデルの会話の記憶は、もう取ってある（空きから減っている）。自分の分は空きに戻して数える
+                let own = shape.as_ref().map(|s| s.bytes_per_token() as f64 * e.n_ctx as f64 / 1_073_741_824.0).unwrap_or(0.0);
+                budget = budget.min(used + (free + own - sched::RESERVE_GB).max(0.0));
             }
         }
         let memory = context::memory_limit(shape.as_ref(), used, budget);

@@ -172,7 +172,48 @@ impl GgufInfo {
         let head_dim = self
             .arch_u64("attention.key_length")
             .or_else(|| self.arch_u64("embedding_length").map(|e| e / heads.max(1)))?;
-        Some(ModelShape { layers, kv_heads, head_dim, max_positions: self.context_length() })
+        Some(ModelShape { layers, kv_heads, head_dim, max_positions: self.context_length(), layer_bytes: self.layer_bytes(layers) })
+    }
+
+    fn arch_meta(&self, name: &str) -> Option<&Meta> {
+        let a = self.architecture()?;
+        self.get(&format!("{a}.{name}"))
+    }
+
+    /// 層ごとの値（配列ならその層の値、ひとつの数なら全部の層で同じ）
+    fn per_layer(&self, name: &str, layer: usize) -> Option<u64> {
+        match self.arch_meta(name)? {
+            Meta::Array(v, _) => v.get(layer).and_then(Meta::as_u64),
+            m => m.as_u64(),
+        }
+    }
+
+    /// 層ごとに数えた、1 字句ごとの記憶の大きさ。
+    /// - 層ごとに KV の頭の数が違う（Gemma 4 など）
+    /// - 窓の層（sliding window）はキー・値が小さい（key_length_swa）
+    /// - 終わりの shared_kv_layers 層は、前の層の記憶を使うので記憶を持たない
+    /// 窓の層も、会話の長さの分だけ記憶を取る（llama.cpp の swa_full。前の会話を使い回すため）
+    fn layer_bytes(&self, layers: u64) -> Option<u64> {
+        let key = self.arch_u64("attention.key_length")?;
+        let value = self.arch_u64("attention.value_length").unwrap_or(key);
+        let shared = self.arch_u64("attention.shared_kv_layers").unwrap_or(0).min(layers);
+        let mut total = 0;
+        for l in 0..(layers - shared) as usize {
+            // 配列が層の数より短いときは数えない（多めの見積もりにまかせる）
+            let heads = if self.arch_meta("attention.head_count_kv").is_some() {
+                self.per_layer("attention.head_count_kv", l)?
+            } else {
+                self.per_layer("attention.head_count", l)?
+            };
+            let swa = matches!(self.arch_meta("attention.sliding_window_pattern"), Some(Meta::Array(v, _)) if v.get(l) == Some(&Meta::Bool(true)));
+            let (k, v) = if swa {
+                (self.arch_u64("attention.key_length_swa").unwrap_or(key), self.arch_u64("attention.value_length_swa").unwrap_or(value))
+            } else {
+                (key, value)
+            };
+            total += heads * (k + v) * 2;
+        }
+        Some(total)
     }
 }
 
@@ -215,6 +256,49 @@ mod tests {
         std::fs::File::create(&p).unwrap().write_all(&b).unwrap();
         let info = GgufInfo::read(&p).unwrap();
         assert_eq!(info.architecture(), Some("gemma3"));
-        assert_eq!(info.shape(), Some(ModelShape { layers: 26, kv_heads: 4, head_dim: 256, max_positions: None }));
+        // 頭の数の配列が 2 層分しかないので、層ごとには数えられない（多めに見る）
+        let shape = info.shape().unwrap();
+        assert_eq!((shape.layers, shape.kv_heads, shape.head_dim, shape.max_positions, shape.layer_bytes), (26, 4, 256, None, None));
+    }
+
+    /// Gemma 4 のような形：層ごとに頭の数が違い、窓の層はキー・値が小さく、終わりの層は記憶を分け合う
+    #[test]
+    fn counts_memory_per_layer() {
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(0u64.to_le_bytes());
+        b.extend(9u64.to_le_bytes());
+        s(&mut b, "general.architecture");
+        b.extend(8u32.to_le_bytes());
+        s(&mut b, "gemma4");
+        let int = |b: &mut Vec<u8>, k: &str, v: u32| {
+            s(b, k);
+            b.extend(4u32.to_le_bytes());
+            b.extend(v.to_le_bytes());
+        };
+        int(&mut b, "gemma4.block_count", 7);
+        int(&mut b, "gemma4.attention.head_count", 16);
+        s(&mut b, "gemma4.attention.head_count_kv");
+        b.extend(9u32.to_le_bytes());
+        b.extend(4u32.to_le_bytes());
+        b.extend(7u64.to_le_bytes());
+        for h in [8u32, 8, 8, 8, 8, 1, 8] {
+            b.extend(h.to_le_bytes());
+        }
+        s(&mut b, "gemma4.attention.sliding_window_pattern");
+        b.extend(9u32.to_le_bytes());
+        b.extend(7u32.to_le_bytes());
+        b.extend(7u64.to_le_bytes());
+        b.extend([1u8, 1, 1, 1, 1, 0, 1]);
+        int(&mut b, "gemma4.attention.key_length", 512);
+        int(&mut b, "gemma4.attention.key_length_swa", 256);
+        int(&mut b, "gemma4.attention.value_length_swa", 256);
+        int(&mut b, "gemma4.attention.shared_kv_layers", 1);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("m.gguf");
+        std::fs::File::create(&p).unwrap().write_all(&b).unwrap();
+        let shape = GgufInfo::read(&p).unwrap().shape().unwrap();
+        // 窓の層 5 つ：8 頭 ×（256 + 256）× 2 バイト。全体の層 1 つ：1 頭 ×（512 + 512）× 2。最後の層は分け合うので数えない
+        assert_eq!(shape.bytes_per_token(), 5 * 8 * 512 * 2 + 1024 * 2);
     }
 }

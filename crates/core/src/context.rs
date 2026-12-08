@@ -29,12 +29,14 @@ pub struct ModelShape {
     pub head_dim: u64,
     /// モデルが扱える一番長い入力（分からなければ None）
     pub max_positions: Option<u64>,
+    /// 層ごとに数えた、1 字句ごとの記憶の大きさ（層ごとに頭の数や大きさが違うモデル・記憶を分け合う層があるモデル）
+    pub layer_bytes: Option<u64>,
 }
 
 impl ModelShape {
-    /// 1 字句ごとに要る記憶の大きさ（バイト。キーと値・16 ビットとして多めに見る）
+    /// 1 字句ごとに要る記憶の大きさ（バイト。キーと値・16 ビットとして見る）
     pub fn bytes_per_token(&self) -> u64 {
-        2 * self.layers * self.kv_heads * self.head_dim * 2
+        self.layer_bytes.unwrap_or(2 * self.layers * self.kv_heads * self.head_dim * 2)
     }
 }
 
@@ -90,7 +92,7 @@ mod tests {
 
     #[test]
     fn limits_follow_memory() {
-        let shape = ModelShape { layers: 32, kv_heads: 8, head_dim: 128, max_positions: Some(40_960) };
+        let shape = ModelShape { layers: 32, kv_heads: 8, head_dim: 128, max_positions: Some(40_960), layer_bytes: None };
         assert_eq!(shape.bytes_per_token(), 131_072);
         // 4 GB の半分 = 2 GB / 128 KB = 16384
         assert_eq!(memory_limit(Some(&shape), 6.0, 10.0), 16_384);
