@@ -1,0 +1,21 @@
+//! lisorizon-winX の中心：PC の保護・API の決まり・設定・会話・エージェント
+
+pub mod access;
+pub mod agent;
+pub mod client;
+pub mod config;
+pub mod context;
+pub mod conversation;
+pub mod error;
+pub mod gguf;
+pub mod governor;
+pub mod lang;
+pub mod memory_guard;
+pub mod openai;
+pub mod protection;
+pub mod sandbox;
+pub mod scheduling;
+pub mod tools;
+pub mod updates;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
