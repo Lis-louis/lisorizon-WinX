@@ -8,7 +8,7 @@ use lisorizon_core::governor::uptime;
 use lisorizon_core::scheduling::{self as sched, PoolEntry, PoolPlan, Priority, PriorityGate};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +43,8 @@ pub struct Policy {
     pub context_tokens: u32,
     pub grow_for_work: bool,
     pub gpu: bool,
+    /// GPU が使えるメモリ（GB。内蔵の GPU なら分けて使える分）。分からなければ None
+    pub gpu_gb: Option<f64>,
 }
 
 impl Default for Policy {
@@ -58,6 +60,7 @@ impl Default for Policy {
             context_tokens: 16_384,
             grow_for_work: true,
             gpu: true,
+            gpu_gb: None,
         }
     }
 }
@@ -109,6 +112,11 @@ pub struct ModelPool {
 
 /// 使えるモデルを待つ上限（秒）
 pub const MAX_WAIT: f64 = 600.0;
+/// 読み込んだモデルの会話の記憶の大きさ（GB）
+fn kv_gb(sl: &Slot) -> f64 {
+    sl.engine.as_ref().and_then(|e| e.shape.as_ref().map(|s| s.bytes_per_token() as f64 * e.n_ctx as f64 / 1_073_741_824.0)).unwrap_or(0.0)
+}
+
 /// ほかのアプリの頼みでは、これより最近使ったモデルを降ろして入れ替えない（秒）
 pub const KEEP_RECENT_SECONDS: f64 = 120.0;
 /// 保護のために降ろしたあと、ほかのアプリの頼みで読み込み直さない秒数
@@ -161,7 +169,8 @@ impl ModelPool {
         let p = self.policy();
         let s = self.state.lock();
         let Some(info) = s.catalog.iter().find(|m| m.name == name).or_else(|| s.slots.get(name).map(|sl| &sl.info)).cloned() else { return MAX_PROMPT };
-        let mut used: f64 = s.slots.values().map(|sl| sched::cost(sl.info.gb)).sum();
+        // ほかのモデルは、会話の記憶の分も入れて数える
+        let mut used: f64 = s.slots.iter().map(|(n, sl)| sched::cost(sl.info.gb) + if n == name { 0.0 } else { kv_gb(sl) }).sum();
         if !s.slots.contains_key(name) {
             used += sched::cost(info.gb);
         }
@@ -169,12 +178,20 @@ impl ModelPool {
         drop(s);
         let shape: Option<ModelShape> = engine.as_ref().and_then(|e| e.shape.clone()).or_else(|| lisorizon_core::gguf::GgufInfo::read(&info.path).ok().and_then(|g| g.shape()));
         let mut budget = p.budget_gb;
-        if let Some(e) = &engine {
-            if let Some(free) = (p.available)() {
+        // GPU で動かすときは、GPU のメモリに収める（内蔵の GPU は、PC のメモリの半分ほどしか使えないことが多い）
+        if let Some(g) = p.gpu_gb.filter(|_| p.gpu) {
+            budget = budget.min(g);
+        }
+        if let Some(free) = (p.available)() {
+            budget = budget.min(match &engine {
                 // 読み込んだモデルの会話の記憶は、もう取ってある（空きから減っている）。自分の分は空きに戻して数える
-                let own = shape.as_ref().map(|s| s.bytes_per_token() as f64 * e.n_ctx as f64 / 1_073_741_824.0).unwrap_or(0.0);
-                budget = budget.min(used + (free + own - sched::RESERVE_GB).max(0.0));
-            }
+                Some(e) => {
+                    let own = shape.as_ref().map(|s| s.bytes_per_token() as f64 * e.n_ctx as f64 / 1_073_741_824.0).unwrap_or(0.0);
+                    used + (free + own - sched::RESERVE_GB).max(0.0)
+                }
+                // これから読み込むモデルは、まだ空きから減っていない。モデルの分を引いた残りに会話の記憶を収める
+                None => used + (free - sched::cost(info.gb) - sched::RESERVE_GB).max(0.0),
+            });
         }
         let memory = context::memory_limit(shape.as_ref(), used, budget);
         let mut limit = context::limit(p.context_mode, p.context_tokens, p.grow_for_work, memory, task);
@@ -271,9 +288,15 @@ impl ModelPool {
             let entries: Vec<PoolEntry> = {
                 let s = self.state.lock();
                 let now = uptime();
-                s.slots.values().map(|sl| PoolEntry { name: sl.info.name.clone(), gb: sl.info.gb, busy: sl.busy(), last_used: sl.last_used, idle_seconds: now - sl.used_at }).collect()
+                // 読み込んだモデルは、会話の記憶の分も入れて数える
+                s.slots.values().map(|sl| PoolEntry { name: sl.info.name.clone(), gb: sl.info.gb + kv_gb(sl) / sched::OVERHEAD, busy: sl.busy(), last_used: sl.last_used, idle_seconds: now - sl.used_at }).collect()
             };
-            match sched::plan(name, info.gb, &entries, p.budget_gb, p.large_gb, if from_app { KEEP_RECENT_SECONDS } else { 0.0 }) {
+            // GPU で動かすときは、GPU のメモリにも収める（おかしな小さい数が返ったときは使わない）
+            let budget = match p.gpu_gb.filter(|g| p.gpu && *g >= 3.0) {
+                Some(g) => p.budget_gb.min(g),
+                None => p.budget_gb,
+            };
+            match sched::plan(name, info.gb, &entries, budget, p.large_gb, if from_app { KEEP_RECENT_SECONDS } else { 0.0 }) {
                 PoolPlan::Ready => return Ok(()),
                 PoolPlan::TooLarge => return Err(APIError::new(400, format!("the model '{name}' is too large for the memory limit"))),
                 PoolPlan::TooSoon(wait) => return Err(APIError::new(503, "another model is in use; try again later").with_code(APIError::MODEL_IN_USE).retry(wait.ceil() as u64)),
@@ -313,7 +336,29 @@ impl ModelPool {
                     let n_ctx = limit + MAX_OUTPUT / 2;
                     let want_vision = (p.vision)(name).unwrap_or(true);
                     let opts = LoadOptions { name: name.to_string(), path: info.path.clone(), mmproj: if want_vision { info.mmproj.clone() } else { None }, gpu: p.gpu, n_ctx };
-                    match Engine::load(opts, self.gate.clone(), cancel).await {
+                    let small = context::FLOOR + MAX_OUTPUT / 2;
+                    let mut result = Engine::load(opts.clone(), self.gate.clone(), cancel.clone()).await;
+                    let alive = || !cancel.load(Ordering::SeqCst) && self.state.lock().slots.contains_key(name);
+                    // 読み込めなかったら（メモリの少ない PC・GPU のメモリが足りないとき）：
+                    // 1. 使っていないほかのモデルを降ろして、もう一度
+                    if result.is_err() && alive() {
+                        let idle: Vec<String> = self.state.lock().slots.iter().filter(|(n, sl)| n.as_str() != name && sl.engine.is_some() && !sl.busy()).map(|(n, _)| n.clone()).collect();
+                        if !idle.is_empty() {
+                            for o in &idle {
+                                self.unload(o).await;
+                            }
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            let n_ctx = self.context_limit(name, TaskKind::Work) + MAX_OUTPUT / 2;
+                            eprintln!("loading {name} failed; unloaded {idle:?} and retrying with {n_ctx} tokens");
+                            result = Engine::load(LoadOptions { n_ctx, ..opts.clone() }, self.gate.clone(), cancel.clone()).await;
+                        }
+                    }
+                    // 2. 短い会話の長さで、もう一度
+                    if result.is_err() && n_ctx > small && alive() {
+                        eprintln!("loading {name} failed; retrying with {small} tokens");
+                        result = Engine::load(LoadOptions { n_ctx: small, ..opts }, self.gate.clone(), cancel.clone()).await;
+                    }
+                    match result {
                         Ok(engine) => {
                             let engine = Arc::new(engine);
                             // 読み込んでいる間に危なくなった・降ろされたら使わない

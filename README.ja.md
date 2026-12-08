@@ -42,7 +42,9 @@ Mac 版 [lisorizon-MLX](https://github.com/Lis-louis/lisorizon-MLX) の Windows 
 ## 必要なもの
 
 - Windows 10（22H2）または Windows 11、64 ビット（x64）
-- メモリ 8 GB 以上（16 GB 以上をおすすめ）
+- メモリ 16 GB 以上（32 GB 以上をおすすめ）
+  - 動くことを確かめたのは、メモリ 32 GB の PC（Intel Core Ultra 7 155H・内蔵 GPU の Intel Arc）だけです
+  - メモリ 16 GB の PC では、動くことを確かめられていません（動かなかったという報告があります）。動かすときは、いちばん軽いモデル（Gemma 4 E2B）を使い、ほかのアプリを閉じてください
 - GPU を使うなら、Vulkan に対応したドライバー（新しめの Intel・NVIDIA・AMD のドライバーなら入っています）
 
 ## インストール

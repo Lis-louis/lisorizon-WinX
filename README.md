@@ -42,7 +42,9 @@ Work in progress.
 ## Requirements
 
 - Windows 10 (22H2) or Windows 11, 64-bit (x64)
-- 8 GB of memory or more (16 GB or more recommended)
+- 16 GB of memory or more (32 GB or more recommended)
+  - It has only been tested on a PC with 32 GB of memory (Intel Core Ultra 7 155H, Intel Arc integrated GPU)
+  - It has not been confirmed to work with 16 GB (it has been reported not to work). If you try, use the lightest model (Gemma 4 E2B) and close other apps
 - For the GPU, a Vulkan-capable driver (recent Intel, NVIDIA and AMD drivers include it)
 
 ## Install

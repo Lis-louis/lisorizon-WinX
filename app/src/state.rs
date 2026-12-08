@@ -356,6 +356,7 @@ impl App {
             context_tokens: c.chat.context_tokens as u32,
             grow_for_work: c.chat.grow_for_work,
             gpu: c.models.gpu,
+            gpu_gb: self.gpus.first().map(|g| g.memory_gb),
         };
         self.pool.set_policy(policy);
     }

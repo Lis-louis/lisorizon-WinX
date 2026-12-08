@@ -142,7 +142,10 @@ function recommendSection() {
   const about = L(
     `この PC：メモリ ${gb(hw.memoryGb)}・${gpu}。モデルに使えるのは約 ${gb(r.budgetGB)} です。`,
     `This PC: ${gb(hw.memoryGb)} of memory · ${gpu}. About ${gb(r.budgetGB)} is available for a model.`,
-  );
+  ) + (hw.memoryGb < 24
+    ? L(' メモリが 32 GB より少ない PC では、動くことを確かめていません。いちばん軽いモデルを使い、ほかのアプリを閉じてください。',
+        ' This app has not been tested on PCs with less than 32 GB of memory. Use the lightest model and close other apps.')
+    : '');
   if (!r.items.length) {
     return section(L('おすすめのモデル', 'Recommended Models'),
       [h('div.line', h('div.secondary', L('この PC のメモリでは、おすすめできるモデルがありません。ほかのアプリを閉じるか、設定の「モデルに使うメモリ」を増やしてください。', "There isn't enough memory for the recommended models. Close other apps or raise “Memory for models” below.")))], about);
