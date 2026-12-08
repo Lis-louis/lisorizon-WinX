@@ -111,19 +111,20 @@ pub struct ProtectionSettings {
 }
 
 // Windows の PC はファンで冷やしながら高い温度で動くことが多い（CPU は 100℃ 前後まで自分で速さを保つ）ので、
-// 止める温度は高めにしてある。それでも CPU が自分で決めた上限を超えないよう、CPU は自分で遅くする
+// 止める温度は高めにしてある。それでも CPU が自分で決めた上限を超えないよう、CPU は自分で遅くする。
+// 止まったあとは、止める温度より 7℃ 下がって、少し待てば再開する（長く止まりっぱなしにしない）
 impl ProtectionSettings {
     pub const GENTLE: ProtectionSettings = ProtectionSettings {
-        start_c: 80.0, slowest_c: 92.0, halt_c: 95.0, resume_c: 80.0, min_duty: 0.2, max_rise: 0.03,
-        swap_halt_gb: 2.0, cooldown_seconds: 120.0, battery_floor_percent: 30,
+        start_c: 88.0, slowest_c: 100.0, halt_c: 103.0, resume_c: 96.0, min_duty: 0.2, max_rise: 0.03,
+        swap_halt_gb: 2.0, cooldown_seconds: 60.0, battery_floor_percent: 30,
     };
     pub const BALANCED: ProtectionSettings = ProtectionSettings {
-        start_c: 87.0, slowest_c: 97.0, halt_c: 102.0, resume_c: 87.0, min_duty: 0.2, max_rise: 0.03,
-        swap_halt_gb: 4.0, cooldown_seconds: 120.0, battery_floor_percent: 20,
+        start_c: 95.0, slowest_c: 105.0, halt_c: 110.0, resume_c: 103.0, min_duty: 0.2, max_rise: 0.03,
+        swap_halt_gb: 4.0, cooldown_seconds: 60.0, battery_floor_percent: 20,
     };
     /// 利用者が変えられる一番ゆるい値
     pub const LOOSEST: ProtectionSettings = ProtectionSettings {
-        start_c: 98.0, slowest_c: 106.0, halt_c: 108.0, resume_c: 98.0, min_duty: 0.5, max_rise: 0.1,
+        start_c: 106.0, slowest_c: 114.0, halt_c: 116.0, resume_c: 109.0, min_duty: 0.5, max_rise: 0.1,
         swap_halt_gb: 4.0, cooldown_seconds: 30.0, battery_floor_percent: 10,
     };
 
@@ -283,8 +284,8 @@ mod tests {
     #[test]
     fn slows_between_start_and_slowest() {
         let s = ProtectionSettings::BALANCED;
-        // 87℃ と 97℃ のまん中
-        let r = Reading { chip_c: Some(92.0), ..Default::default() };
+        // 95℃ と 105℃ のまん中
+        let r = Reading { chip_c: Some(100.0), ..Default::default() };
         let t = ProtectionEngine::target(&r, &s);
         assert!((t - 0.6).abs() < 1e-9, "{t}");
     }
@@ -292,14 +293,15 @@ mod tests {
     #[test]
     fn halts_when_hot_and_waits_to_resume() {
         let mut e = ProtectionEngine::new(ProtectionSettings::BALANCED);
-        let hot = Reading { chip_c: Some(104.0), ..Default::default() };
+        let hot = Reading { chip_c: Some(112.0), ..Default::default() };
         assert_eq!(e.update(&hot, 0.0).reasons, vec![HaltReason::ChipHot]);
         // 冷めきっていない
-        let warm = Reading { chip_c: Some(90.0), ..Default::default() };
+        // 再開する温度（103℃）より高い
+        let warm = Reading { chip_c: Some(106.0), ..Default::default() };
         assert_eq!(e.update(&warm, 1.0).reasons, vec![HaltReason::CoolingDown]);
         // 冷めても少し待つ
         assert_eq!(e.update(&cool(), 2.0).reasons, vec![HaltReason::CoolingDown]);
-        assert_eq!(e.update(&cool(), 100.0).reasons, vec![HaltReason::CoolingDown]);
+        assert_eq!(e.update(&cool(), 40.0).reasons, vec![HaltReason::CoolingDown]);
         let d = e.update(&cool(), 200.0);
         assert!(!d.is_halted());
         // 一番遅い速さから少しずつ上げる
@@ -325,10 +327,10 @@ mod tests {
     fn clamped_keeps_minimum_protection() {
         let s = ProtectionSettings { halt_c: 150.0, slowest_c: f64::NAN, start_c: 200.0, resume_c: 120.0, min_duty: 1.0, max_rise: 5.0,
             swap_halt_gb: 100.0, cooldown_seconds: 0.0, battery_floor_percent: 0 }.clamped();
-        assert_eq!(s.halt_c, 108.0);
-        assert_eq!(s.slowest_c, 97.0);
-        assert_eq!(s.start_c, 96.0);
-        assert_eq!(s.resume_c, 98.0);
+        assert_eq!(s.halt_c, 116.0);
+        assert_eq!(s.slowest_c, 105.0);
+        assert_eq!(s.start_c, 104.0);
+        assert_eq!(s.resume_c, 109.0);
         assert_eq!(s.min_duty, 0.5);
         assert_eq!(s.max_rise, 0.1);
         assert_eq!(s.swap_halt_gb, 4.0);

@@ -166,13 +166,13 @@ lisorizon help                         # everything
 
 | Level | Starts slowing | Slowest | Pauses | Page-file writes that pause | Battery that pauses |
 |---|---|---|---|---|---|
-| Gentle | 80℃ | 92℃ | 95℃ | 2 GB | under 30% |
-| **Standard** (default) | 87℃ | 97℃ | 102℃ | 4 GB | under 20% |
-| Speed first | 98℃ | 106℃ | 108℃ | 4 GB | under 10% |
+| Gentle | 88℃ | 100℃ | 103℃ | 2 GB | under 30% |
+| **Standard** (default) | 95℃ | 105℃ | 110℃ | 4 GB | under 20% |
+| Speed first | 106℃ | 114℃ | 116℃ | 4 GB | under 10% |
 
 - Windows PCs often run hot with their fans on, so the pause temperatures are set high. CPUs have their own limit (usually 95–110℃) and slow themselves down near it; on CPUs with a lower limit, the temperatures in the table may never be reached
 - Checks the PC about once a second
-- After a pause, waits for things to settle and resumes gradually
+- After a heat pause, resumes gradually once the temperature is 7℃ below the pause temperature and a short wait has passed (30 seconds for speed first, 60 seconds otherwise)
 - Unloads idle models after the set time (10 minutes by default); the next message loads them again
 - Unloads right away when Windows starts paging out while memory is short, or when page-file use grows by 1 GB after loading
 - A model that uses 40% or more of the PC's memory runs alone: other models are unloaded first, never loaded side by side (minimum protection; can't be changed)
