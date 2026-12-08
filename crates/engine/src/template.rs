@@ -6,7 +6,7 @@ use minijinja::{context, Environment, Error, ErrorKind, Value as J};
 use serde_json::{json, Map, Value};
 
 /// テンプレートの無いモデルのための、ふつうの形（ChatML）
-const CHATML: &str = "{%- for m in messages -%}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{%- endfor -%}{%- if add_generation_prompt -%}<|im_start|>assistant\n{%- endif -%}";
+const CHATML: &str = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}";
 
 /// 画像を置く場所（mtmd の既定の印）
 pub const MEDIA_MARKER: &str = "<__media__>";
@@ -82,15 +82,14 @@ impl ChatTemplate {
             messages.push(Value::Object(m));
         }
         let tools = if request.tools.is_empty() { J::from(()) } else { J::from_serialize(&request.tools) };
-        let mut extra = request.template_context.clone();
-        extra.entry("enable_thinking").or_insert(json!(false));
+        let extra = &request.template_context;
         let ctx = context! {
             messages => J::from_serialize(&messages),
             tools => tools,
             add_generation_prompt => true,
             bos_token => self.bos.clone(),
             eos_token => self.eos.clone(),
-            ..J::from_serialize(&extra)
+            ..J::from_serialize(extra)
         };
         let tmpl = self.env.get_template("chat").map_err(|e| APIError::new(500, format!("bad chat template: {e}")))?;
         let text = tmpl.render(ctx).map_err(|e| APIError::new(400, format!("the chat template failed: {e:#}")))?;

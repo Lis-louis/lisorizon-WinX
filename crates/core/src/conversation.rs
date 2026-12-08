@@ -338,3 +338,41 @@ mod tests {
         assert_eq!(Conversation::title_from(&"あ".repeat(50)).chars().count(), 41);
     }
 }
+
+/// ファイルを会話に添える形にする
+pub mod attachments {
+    use super::Attachment;
+    use base64::Engine as _;
+    use std::path::Path;
+
+    /// 文として添える長さの上限（文字）
+    pub const MAX_TEXT: usize = 200_000;
+
+    fn image_type(ext: &str) -> Option<&'static str> {
+        match ext {
+            "png" => Some("image/png"),
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "webp" => Some("image/webp"),
+            "gif" => Some("image/gif"),
+            "bmp" => Some("image/bmp"),
+            _ => None,
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Attachment, String> {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if let Some(ty) = image_type(&ext) {
+            let d = std::fs::read(path).map_err(|e| e.to_string())?;
+            if d.len() > crate::openai::MAX_IMAGE_BYTES {
+                return Err(crate::lang::say("画像が大きすぎます（20 MB まで）。", "The image is too large (up to 20 MB)."));
+            }
+            return Ok(Attachment::image(&name, format!("data:{ty};base64,{}", base64::engine::general_purpose::STANDARD.encode(d))));
+        }
+        let mut text = crate::tools::files::access::read_text(path, 64 * 1024 * 1024).map_err(|e| e.0)?;
+        if text.chars().count() > MAX_TEXT {
+            text = text.chars().take(MAX_TEXT).collect::<String>() + "\n…(truncated)";
+        }
+        Ok(Attachment::text(&name, text))
+    }
+}
