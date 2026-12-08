@@ -18,6 +18,11 @@ redist="$(cygpath -u "${VCToolsRedistDir:?Visual Studio の環境が読めませ
 cp "$redist"/Microsoft.VC143.CRT/{msvcp140.dll,vcruntime140.dll,vcruntime140_1.dll} "$stage/"
 cp "$redist"/Microsoft.VC143.OpenMP/vcomp140.dll "$stage/"
 
+# Vulkan の読み込み役（Khronos の Vulkan Loader）。アプリは起動に vulkan-1.dll が要るが、
+# Vulkan に対応していない GPU ドライバーの PC には入っていない（入っていないと起動できない）。
+# 隣に置けば必ず起動でき、Vulkan が使えなければ CPU で動く
+cp /c/Windows/System32/vulkan-1.dll "$stage/"
+
 python scripts/licenses.py
 
 cd app

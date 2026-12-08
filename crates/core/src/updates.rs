@@ -108,9 +108,12 @@ pub async fn download(i: &Installer, dir: &Path, current: &str) -> anyhow::Resul
     if dest.is_file() && sha256_file(&dest)? == i.sha256 {
         return Ok(dest);
     }
-    // 古い版のインストーラーは消す
+    // 古い版のインストーラーは消す（入れたときの記録 update.log は残す）
     for e in std::fs::read_dir(dir)?.flatten() {
-        let _ = std::fs::remove_file(e.path());
+        let p = e.path();
+        if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("part")) {
+            let _ = std::fs::remove_file(p);
+        }
     }
     let c = reqwest::Client::builder().timeout(Duration::from_secs(30 * 60)).user_agent(format!("lisorizon-winX/{current}")).build()?;
     let mut r = c.get(&i.url).send().await?;

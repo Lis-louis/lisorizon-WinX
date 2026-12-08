@@ -131,7 +131,7 @@ const TIER = {
 /** この PC のメモリと GPU から選んだ、おすすめのモデル（3 つ） */
 function recommendSection() {
   const r = S.recommend;
-  if (!r) return null;
+  if (!r || !r.hardware) return null; // まだ GPU を調べている
   const hw = r.hardware;
   const gb = (x) => Math.round(x) + ' GB';
   const gpu = hw.gpu

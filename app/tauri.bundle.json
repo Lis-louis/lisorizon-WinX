@@ -8,7 +8,8 @@
       "bundle/msvcp140.dll": "msvcp140.dll",
       "bundle/vcruntime140.dll": "vcruntime140.dll",
       "bundle/vcruntime140_1.dll": "vcruntime140_1.dll",
-      "bundle/vcomp140.dll": "vcomp140.dll"
+      "bundle/vcomp140.dll": "vcomp140.dll",
+      "bundle/vulkan-1.dll": "vulkan-1.dll"
     }
   }
 }

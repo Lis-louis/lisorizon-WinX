@@ -174,7 +174,8 @@ impl Engine {
                 vision: r.vision,
                 shape,
                 n_ctx: r.n_ctx,
-                gpu: opts.gpu,
+                // GPU を使う設定でも、Vulkan が使えなければ CPU で動いている
+                gpu: opts.gpu && gpu_available(),
                 tx: Mutex::new(tx),
                 gate,
                 jobs: Arc::new(Jobs::default()),

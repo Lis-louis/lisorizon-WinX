@@ -138,8 +138,8 @@ pub struct App {
     memo: Mutex<Memo>,
     launched: Instant,
     total_gb: f64,
-    /// llama.cpp が使える GPU（おすすめのモデルを選ぶため）
-    gpus: Vec<lisorizon_core::recommend::Gpu>,
+    /// llama.cpp が使える GPU（おすすめのモデルを選ぶため）。起動のあと、別のスレッドで調べる（None はまだ）
+    gpus: Mutex<Option<Vec<lisorizon_core::recommend::Gpu>>>,
     config_stamp: Mutex<Option<std::time::SystemTime>>,
 }
 
@@ -212,11 +212,22 @@ impl App {
             memo: Mutex::new(Memo::load()),
             launched: Instant::now(),
             total_gb: total_gb(),
-            gpus: lisorizon_engine::engine::gpus(),
+            gpus: Mutex::new(None),
             config_stamp: Mutex::new(None),
         });
         app.share();
         app.apply_policy();
+        // GPU を調べるには llama.cpp と Vulkan を始める必要があり、時間がかかったり、ドライバーによっては失敗したりする。
+        // 窓が開くのを待たせないよう、別のスレッドで調べる（失敗しても GPU なしとして続ける）
+        {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let found = std::panic::catch_unwind(lisorizon_engine::engine::gpus).unwrap_or_default();
+                *app.gpus.lock() = Some(found);
+                app.apply_policy();
+                app.emit_state();
+            });
+        }
         app.governor.start();
         app.refresh();
         app.reload_list();
@@ -356,7 +367,7 @@ impl App {
             context_tokens: c.chat.context_tokens as u32,
             grow_for_work: c.chat.grow_for_work,
             gpu: c.models.gpu,
-            gpu_gb: self.gpus.first().map(|g| g.memory_gb),
+            gpu_gb: self.gpus.lock().as_ref().and_then(|g| g.first().map(|g| g.memory_gb)),
         };
         self.pool.set_policy(policy);
     }
@@ -1355,7 +1366,11 @@ impl App {
     /// おすすめのモデルと、選んだもとになった PC の様子
     fn recommendations(&self, memory_percent: f64) -> Value {
         use lisorizon_core::recommend::{self, Hardware};
-        let hw = Hardware { memory_gb: self.total_gb, gpu: self.gpus.first().cloned(), memory_percent };
+        let Some(gpu) = self.gpus.lock().as_ref().map(|g| g.first().cloned()) else {
+            // まだ GPU を調べている
+            return json!({"hardware": null, "budgetGB": 0, "items": []});
+        };
+        let hw = Hardware { memory_gb: self.total_gb, gpu, memory_percent };
         json!({"hardware": hw, "budgetGB": recommend::budget(&hw), "items": recommend::recommend(&hw)})
     }
 
