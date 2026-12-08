@@ -13,6 +13,7 @@ pub mod lang;
 pub mod memory_guard;
 pub mod openai;
 pub mod protection;
+pub mod recommend;
 pub mod sandbox;
 pub mod scheduling;
 pub mod tools;

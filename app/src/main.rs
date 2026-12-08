@@ -1,5 +1,6 @@
 //! lisorizon-winX：PC を守りながら、ローカルの LLM を動かすアプリ（Windows 版）
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
 
 mod cli_install;
 mod commands;
@@ -75,6 +76,10 @@ pub fn quit(h: &AppHandle) {
 
 fn main() {
     let args = parse(&std::env::args().collect::<Vec<_>>());
+    // 画面の命令・通知領域のメニュー・窓の出来事は、この（主の）スレッドで動く。
+    // そこから非同期の仕事を始められるよう、tokio をずっと使える状態にしておく
+    let runtime = tauri::async_runtime::handle();
+    let _tokio = runtime.inner().enter();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|h, argv, _cwd| {
             // 2 つめに開いたときは、動いている方で受ける（CLI の「起こす」もここに来る）

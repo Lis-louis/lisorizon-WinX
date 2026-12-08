@@ -281,3 +281,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); margin: 0
 ::-webkit-scrollbar-track { background: transparent; }
 .update-btn:disabled { opacity: .8; cursor: default; }
 .update-btn .spinner { width: 12px; height: 12px; }
+.tier { flex: none; width: 74px; font-size: 11px; font-weight: 600; text-align: center; padding: 3px 0; border-radius: 6px; background: var(--quaternary); color: var(--secondary); }
+.tier-balanced { background: rgba(97, 107, 237, .12); color: var(--accent); }
+.tier-best { background: rgba(97, 107, 237, .22); color: var(--accent); }
+.model-row .caption { margin: 1px 0 2px; }

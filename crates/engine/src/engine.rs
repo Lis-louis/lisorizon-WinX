@@ -50,6 +50,28 @@ fn backend() -> &'static LlamaBackend {
     })
 }
 
+/// llama.cpp が使える GPU（名前・内蔵か・使えるメモリ）。メモリの多い順
+pub fn gpus() -> Vec<lisorizon_core::recommend::Gpu> {
+    use lisorizon_core::recommend::{Gpu, GpuKind};
+    use llama_cpp_2::LlamaBackendDeviceType as T;
+    let _ = backend();
+    let mut v: Vec<Gpu> = llama_cpp_2::list_llama_ggml_backend_devices()
+        .into_iter()
+        .filter_map(|d| {
+            let kind = match d.device_type {
+                T::Gpu => GpuKind::Discrete,
+                T::IntegratedGpu => GpuKind::Integrated,
+                _ => return None,
+            };
+            let name = if d.description.is_empty() { d.name } else { d.description };
+            Some(Gpu { name, kind, memory_gb: d.memory_total as f64 / 1_073_741_824.0 })
+        })
+        .collect();
+    // 専用の GPU を先に
+    v.sort_by(|a, b| (a.kind != GpuKind::Discrete).cmp(&(b.kind != GpuKind::Discrete)).then(b.memory_gb.total_cmp(&a.memory_gb)));
+    v
+}
+
 /// GPU で動かせるか（Vulkan の装置があるか）
 pub fn gpu_available() -> bool {
     backend().supports_gpu_offload()

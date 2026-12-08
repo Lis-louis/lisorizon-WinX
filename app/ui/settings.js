@@ -79,7 +79,8 @@ function openModels() {
     const opts = [];
     for (let p = 50; p <= 85; p += 5) opts.push([p, L(`${p}%（${Math.round((S.memoryGB * p) / 100)} GB）`, `${p}% (${Math.round((S.memoryGB * p) / 100)} GB)`)]);
     body.replaceChildren(
-      section(L('モデル', 'Models'), rows, L('道具を使うには、道具呼び出しに対応したモデル（Gemma 4・Qwen3・gpt-oss など）を選んでください。', 'To use tools, choose a model that supports tool calling (Gemma 4, Qwen3, gpt-oss and others).')),
+      recommendSection(),
+      section(L('モデル', 'Models'), rows, L('道具を使うには、道具呼び出しに対応したモデル（Gemma 4・Qwen3 など）を選んでください。', 'To use tools, choose a model that supports tool calling (Gemma 4, Qwen3 and others).')),
       section(L('Hugging Face からダウンロード', 'Download from Hugging Face'), [dl],
         L('GGUF のリポジトリを「作者/モデル名」で入れます。量子化を選ぶときは「:Q8_0」のように足します（初めは Q4_K_M）。画像を読む部品（mmproj）もあれば一緒に取ります。', 'Enter a GGUF repository as author/model-name. Add “:Q8_0” to pick a quantization (Q4_K_M by default). The image part (mmproj) is downloaded too when present.')),
       section(L('場所とメモリ', 'Location and Memory'), [
@@ -111,7 +112,7 @@ function openModels() {
   );
   let key = '';
   sheetRender = () => {
-    const k = JSON.stringify([S.models, S.loaded, S.loadingName, S.download, S.config.models, S.folder]);
+    const k = JSON.stringify([S.models, S.loaded, S.loadingName, S.download, S.config.models, S.folder, S.recommend]);
     if (k !== key) {
       key = k;
       draw();
@@ -119,6 +120,54 @@ function openModels() {
   };
   const close = sheet(box, { onClose: () => (sheetRender = null) });
   sheetRender();
+}
+
+const TIER = {
+  light: () => L('軽い・速い', 'Light and fast'),
+  balanced: () => L('ちょうどいい', 'Balanced'),
+  best: () => L('高性能', 'Most capable'),
+};
+
+/** この PC のメモリと GPU から選んだ、おすすめのモデル（3 つ） */
+function recommendSection() {
+  const r = S.recommend;
+  if (!r) return null;
+  const hw = r.hardware;
+  const gb = (x) => Math.round(x) + ' GB';
+  const gpu = hw.gpu
+    ? hw.gpu.kind === 'integrated'
+      ? L(`${hw.gpu.name}（内蔵・メモリを ${gb(hw.gpu.memoryGb)} まで共有）`, `${hw.gpu.name} (integrated, shares up to ${gb(hw.gpu.memoryGb)})`)
+      : L(`${hw.gpu.name}（GPU のメモリ ${gb(hw.gpu.memoryGb)}）`, `${hw.gpu.name} (${gb(hw.gpu.memoryGb)} of GPU memory)`)
+    : L('GPU なし（CPU で動かします）', 'No GPU (runs on the CPU)');
+  const about = L(
+    `この PC：メモリ ${gb(hw.memoryGb)}・${gpu}。モデルに使えるのは約 ${gb(r.budgetGB)} です。`,
+    `This PC: ${gb(hw.memoryGb)} of memory · ${gpu}. About ${gb(r.budgetGB)} is available for a model.`,
+  );
+  if (!r.items.length) {
+    return section(L('おすすめのモデル', 'Recommended Models'),
+      [h('div.line', h('div.secondary', L('この PC のメモリでは、おすすめできるモデルがありません。ほかのアプリを閉じるか、設定の「モデルに使うメモリ」を増やしてください。', "There isn't enough memory for the recommended models. Close other apps or raise “Memory for models” below.")))], about);
+  }
+  const busy = S.download != null;
+  const rows = r.items.map((m) => {
+    const have = S.models.find((x) => x.name === m.name);
+    const loaded = S.loaded.find((x) => x.name === m.name);
+    const downloading = busy && String(S.download.model || '').split(':')[0] === m.repo.split(':')[0];
+    const tags = [h('span', m.sizeGb.toFixed(1) + ' GB')];
+    if (m.vision) tags.push(h('span', { title: L('画像も読める', 'Reads images') }, icon('photo', 'sm'), L('画像', 'Images')));
+    if (m.moe) tags.push(h('span', { title: L('一度に動かす部分が小さいので、大きさのわりに速い', 'Only part of it runs at a time, so it is fast for its size') }, L('速い作り', 'Fast design')));
+    let action;
+    if (loaded) action = h('span.secondary', L('使用中', 'In use'));
+    else if (have)
+      action = h('button.btn', { disabled: S.loadingName != null || !have.fits, onclick: () => invoke('load_model', { name: have.name }) }, L('使う', 'Use'));
+    else if (downloading) action = h('div.spinner');
+    else
+      action = h('button.btn.primary', { disabled: busy, title: busy ? L('ほかのダウンロードが終わるまで待ってください', 'Wait for the other download to finish') : m.repo, onclick: () => invoke('start_download', { repo: m.repo }) }, L('ダウンロード', 'Download'));
+    return h('div.line.model-row',
+      h('span.tier.tier-' + m.tier, TIER[m.tier]()),
+      h('div.lbl', h('div.nm', m.title), h('div.caption', L(m.ja, m.en)), h('div.meta', tags)),
+      action);
+  });
+  return section(L('おすすめのモデル', 'Recommended Models'), rows, about);
 }
 
 function modelRow(m) {

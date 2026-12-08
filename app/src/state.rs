@@ -138,6 +138,8 @@ pub struct App {
     memo: Mutex<Memo>,
     launched: Instant,
     total_gb: f64,
+    /// llama.cpp が使える GPU（おすすめのモデルを選ぶため）
+    gpus: Vec<lisorizon_core::recommend::Gpu>,
     config_stamp: Mutex<Option<std::time::SystemTime>>,
 }
 
@@ -210,6 +212,7 @@ impl App {
             memo: Mutex::new(Memo::load()),
             launched: Instant::now(),
             total_gb: total_gb(),
+            gpus: lisorizon_engine::engine::gpus(),
             config_stamp: Mutex::new(None),
         });
         app.share();
@@ -1348,6 +1351,13 @@ impl App {
         self.governor.stop();
     }
 
+    /// おすすめのモデルと、選んだもとになった PC の様子
+    fn recommendations(&self, memory_percent: f64) -> Value {
+        use lisorizon_core::recommend::{self, Hardware};
+        let hw = Hardware { memory_gb: self.total_gb, gpu: self.gpus.first().cloned(), memory_percent };
+        json!({"hardware": hw, "budgetGB": recommend::budget(&hw), "items": recommend::recommend(&hw)})
+    }
+
     // MARK: 画面へ
 
     pub fn emit_state(&self) {
@@ -1391,6 +1401,7 @@ impl App {
                 "lang": lisorizon_core::lang::code(),
                 "version": VERSION,
                 "memoryGB": self.total_gb,
+                "recommend": self.recommendations(ui.config.models.memory_percent as f64),
                 "config": ui.config,
                 "configPath": paths::config(),
                 "conversationsPath": paths::conversations(),

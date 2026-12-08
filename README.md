@@ -66,7 +66,8 @@ Uninstall: remove lisorizon-winX in **Settings → Apps → Installed apps**. Do
 
 ## Usage
 
-1. Click "Models" at the bottom left, type a GGUF repository such as `ggml-org/gemma-4-E2B-it-GGUF`, and click "Download".
+1. Click "Models" at the bottom left. At the top are three **recommended models** chosen from your PC's memory and GPU (light and fast / balanced / most capable): click "Download".
+   For another model, type a GGUF repository such as `ggml-org/gemma-4-E2B-it-GGUF` and click "Download".
    Add a quantization like `author/name:Q8_0` to choose one (Q4_K_M by default).
    If you already have GGUF files, put each model in its own folder inside the models folder ("Open" shows it). "Choose…" changes the folder
 2. Click "Use" next to the model
@@ -86,7 +87,7 @@ The "…" next to a model chooses whether to load it with image support ("Automa
 
 ### Agent (tools)
 
-With a model that supports tool calling (Gemma 4, Qwen3, gpt-oss and others), the AI can use tools.
+With a model that supports tool calling (Gemma 4, Qwen3 and others), the AI can use tools.
 
 | Tool | What it does | Before using |
 |---|---|---|
