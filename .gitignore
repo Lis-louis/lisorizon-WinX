@@ -29,3 +29,4 @@ rustc-ice-*.txt
 /sankou/
 *.log
 Thumbs.db
+/app/gen/

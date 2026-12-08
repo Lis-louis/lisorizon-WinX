@@ -1,0 +1,506 @@
+// 設定・モデルの管理・保護の様子・ライセンス
+
+let sheetRender = null; // 開いているシートを描き直す
+
+function refreshSheets() {
+  if (sheetRender) sheetRender();
+}
+
+/** 設定を変える（写しを変えてアプリに送る） */
+function setConfig(fn) {
+  const c = structuredClone(S.config);
+  fn(c);
+  S.config = c;
+  invoke('set_config', { config: c });
+}
+
+/** 文の入力は打つたびに描き直さず、離れたときに送る */
+function textField(value, placeholder, onchange, opts = {}) {
+  const el = h('input', { type: opts.secret ? 'password' : 'text', value: value || '', placeholder: placeholder || '', spellcheck: false, style: opts.style });
+  el.addEventListener('change', () => onchange(el.value));
+  return el;
+}
+
+// MARK: 保護の様子（左の欄の下から開く）
+
+function protectionPopover(anchor) {
+  const { d, color, pct } = protectionLook();
+  const r = S.reading;
+  popover(anchor, h('div.panel', { style: { width: '290px' } },
+    h('h4', h('span.c-' + color, icon(d.halted ? 'pause' : 'shield')),
+      d.halted ? L('保護のため停止中', 'Paused for protection') : d.duty < 0.999 ? L(`速さを ${pct}% に落としています`, `Slowed to ${pct}%`) : L('全速で動いています', 'Running at full speed')),
+    h('div.gauge', h('div', { style: { width: Math.max(0, Math.min(1, d.duty)) * 100 + '%', background: `var(--${color})` } })),
+    d.reasons.map((x) => h('div.c-pink', { style: { fontSize: '13px' } }, (REASON[x] || (() => x))())),
+    h('div', { style: { display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 16px', fontSize: '13px' } },
+      h('span.secondary', L('チップ', 'Chip')), h('span.digits', r.chipC != null ? Math.round(r.chipC) + '℃' : L('読めません', 'Unavailable')),
+      h('span.secondary', L('スワップ', 'Swap')), h('span.digits', r.swapGB != null ? r.swapGB.toFixed(1) + ' GB' : '–'),
+      h('span.secondary', L('空きメモリ', 'Free memory')), h('span.digits', r.availableGB != null ? r.availableGB.toFixed(1) + ' GB' : '–'),
+      r.battery != null ? [h('span.secondary', L('電池', 'Battery')), h('span.digits', r.battery + '%' + (r.onBattery ? L('（電池で動作中）', ' (on battery)') : ''))] : null,
+    ),
+    h('div', { style: { height: '1px', background: 'var(--line)' } }),
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px' } }, h('span', L('強さ', 'Level')),
+      select(S.config.protection.level, Object.keys(LEVEL).map((k) => [k, LEVEL[k]()]), (v) => {
+        setConfig((c) => (c.protection.level = v));
+        closePop();
+      })),
+    h('div.caption', L('熱くなると AI を遅くし、熱すぎるときは止めます。最低限の保護は切れません。', "The AI slows down when your PC gets hot, and pauses when it's too hot. Basic protection can't be turned off.")),
+  ), 'above');
+}
+
+// MARK: モデル
+
+function openModels() {
+  const body = h('div.form');
+  let repo = '';
+  const draw = () => {
+    const keep = body.scrollTop;
+    const focused = document.activeElement && document.activeElement.dataset.keep;
+    const rows = [];
+    if (!S.models.length) rows.push(h('div.line', h('div.secondary', L('モデルがありません。下でダウンロードするか、フォルダを選んでください。', 'No models yet. Download one below or choose a folder.'))));
+    for (const m of S.models) rows.push(modelRow(m));
+    const dl = S.download
+      ? h('div.line', h('div.lbl', h('div', { style: { fontSize: '13px', marginBottom: '4px' } }, S.download.model), h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, h('div.progress', h('div', { style: { width: S.download.progress * 100 + '%' } })), h('span.digits.secondary', Math.round(S.download.progress * 100) + '%'))),
+          h('button.btn', { onclick: () => invoke('cancel_download') }, L('中止', 'Cancel')))
+      : (() => {
+          const field = h('input', { type: 'text', value: repo, placeholder: 'ggml-org/gemma-4-E2B-it-GGUF', spellcheck: false, style: { flex: 1 }, 'data-keep': 'repo' });
+          const go = h('button.btn.primary', { disabled: !/^[\w.-]+\/[\w.-]+(:[\w.-]+)?$/.test(repo) }, L('ダウンロード', 'Download'));
+          field.addEventListener('input', () => {
+            repo = field.value.trim();
+            go.disabled = !/^[\w.-]+\/[\w.-]+(:[\w.-]+)?$/.test(repo);
+          });
+          field.addEventListener('keydown', (e) => e.key === 'Enter' && !e.isComposing && !go.disabled && go.click());
+          go.onclick = () => {
+            invoke('start_download', { repo });
+            repo = '';
+          };
+          return h('div.line', field, go);
+        })();
+    const pct = S.config.models.memoryPercent;
+    const opts = [];
+    for (let p = 50; p <= 85; p += 5) opts.push([p, L(`${p}%（${Math.round((S.memoryGB * p) / 100)} GB）`, `${p}% (${Math.round((S.memoryGB * p) / 100)} GB)`)]);
+    body.replaceChildren(
+      section(L('モデル', 'Models'), rows, L('道具を使うには、道具呼び出しに対応したモデル（Gemma 4・Qwen3・gpt-oss など）を選んでください。', 'To use tools, choose a model that supports tool calling (Gemma 4, Qwen3, gpt-oss and others).')),
+      section(L('Hugging Face からダウンロード', 'Download from Hugging Face'), [dl],
+        L('GGUF のリポジトリを「作者/モデル名」で入れます。量子化を選ぶときは「:Q8_0」のように足します（初めは Q4_K_M）。画像を読む部品（mmproj）もあれば一緒に取ります。', 'Enter a GGUF repository as author/model-name. Add “:Q8_0” to pick a quantization (Q4_K_M by default). The image part (mmproj) is downloaded too when present.')),
+      section(L('場所とメモリ', 'Location and Memory'), [
+        line(L('フォルダ', 'Folder'), h('span.val', { title: S.folder }, tilde(S.folder)),
+          h('button.btn', { onclick: () => invoke('reveal_models') }, L('開く', 'Open')),
+          h('button.btn', { onclick: async () => {
+            const f = await chooseFolder(L('モデルのフォルダを選んでください', 'Choose the model folder'));
+            if (f) setConfig((c) => (c.models.folder = f));
+          } }, L('選ぶ…', 'Choose…'))),
+        line(h('span', { title: L('読み込むモデルの合計の上限。大きくするとスワップが増えやすくなります。', 'The total limit for loaded models. Higher values make swap more likely.') }, L('モデルに使うメモリ', 'Memory for models')),
+          select(pct, opts, (v) => setConfig((c) => (c.models.memoryPercent = +v)))),
+      ]),
+    );
+    body.scrollTop = keep;
+    if (focused) {
+      const f = body.querySelector(`[data-keep="${focused}"]`);
+      if (f) {
+        f.focus();
+        f.setSelectionRange(f.value.length, f.value.length);
+      }
+    }
+  };
+  const box = h('div.sheet', { style: { width: '580px', height: '620px' } },
+    h('div', { style: { padding: '16px 20px 0', fontWeight: 600, fontSize: '15px' } }, L('モデル', 'Models')),
+    body,
+    h('div.foot', h('span.caption', L('利用条件はモデルごとに違います。', 'Each model has its own license.')), h('span.spacer'),
+      h('button.btn', { onclick: () => invoke('refresh_models') }, L('探し直す', 'Rescan')),
+      h('button.btn.primary', { onclick: () => close() }, L('完了', 'Done'))),
+  );
+  let key = '';
+  sheetRender = () => {
+    const k = JSON.stringify([S.models, S.loaded, S.loadingName, S.download, S.config.models, S.folder]);
+    if (k !== key) {
+      key = k;
+      draw();
+    }
+  };
+  const close = sheet(box, { onClose: () => (sheetRender = null) });
+  sheetRender();
+}
+
+function modelRow(m) {
+  const s = S.loaded.find((l) => l.name === m.name);
+  const loading = (s && s.loading) || S.loadingName === m.name;
+  const dot = loading ? 'var(--amber)' : s ? 'var(--green)' : 'var(--tertiary)';
+  const meta = [h('span', m.gb.toFixed(1) + ' GB')];
+  if (m.large) meta.push(h('span', { title: L('PC のメモリの 40% 以上を使うので、読み込むときはほかのモデルを降ろします。', "Uses 40% or more of your PC's memory, so other models are unloaded when it loads.") }, L('大きいモデル・ほかと並べない', 'Large · runs alone')));
+  if (loading) meta.push(h('span', L('読み込み中…', 'Loading…')));
+  else if (s) {
+    meta.push(h('span', s.busy ? L('使用中', 'In use') : L('読み込み済み', 'Loaded')));
+    if (s.vision) meta.push(h('span', { title: L('画像も読む', 'Reads images') }, icon('photo', 'sm')));
+    meta.push(h('span', s.gpu ? 'GPU' : 'CPU'));
+  } else if (m.vision) meta.push(h('span', { title: L('画像を読む部品があります', 'Has an image part') }, icon('photo', 'sm')));
+  const more = h('button.link-btn', { title: L('画像を読む形で読み込むか（次に読み込むときから）', 'Whether to load with image support (from the next load)') }, icon('dots'));
+  more.onclick = () => menu(more, [{ header: L('読み込み方', 'Load as') }, ...['auto', 'text', 'vision'].map((v) => ({ label: VISION[v](), on: m.visionMode === v, run: () => invoke('set_vision', { name: m.name, mode: v }) }))]);
+  let action;
+  if (loading) action = h('div.spinner');
+  else if (s) action = h('button.btn', { onclick: () => invoke('unload_model', { name: m.name }) }, L('降ろす', 'Unload'));
+  else
+    action = h('button.btn.primary', {
+      disabled: S.loadingName != null || !m.fits,
+      title: m.fits ? '' : L('モデルに使うメモリの上限より大きいです', 'Larger than the memory limit for models'),
+      onclick: () => invoke('load_model', { name: m.name }),
+    }, L('使う', 'Use'));
+  return h('div.line.model-row', h('span.dot', { style: { background: dot } }),
+    h('div.lbl', h('div.nm', { title: m.name }, m.name), h('div.meta', meta)), more, action);
+}
+
+// MARK: 設定
+
+const TABS = [
+  ['general', 'gear', () => L('一般', 'General')],
+  ['protection', 'shield', () => L('保護', 'Protection')],
+  ['models', 'cube', () => L('モデル', 'Models')],
+  ['chat', 'chats', () => L('会話', 'Chat')],
+  ['agent', 'wrench', () => L('エージェント', 'Agent')],
+  ['web', 'globe', () => 'Web'],
+  ['api', 'plug', () => 'API'],
+  ['cli', 'terminal', () => 'CLI'],
+];
+
+function openSettings() {
+  let tab = S.settingsTab || 'general';
+  const tabs = h('div.tabs');
+  const body = h('div.form');
+  const cliState = { installed: undefined, message: null };
+  const draw = () => {
+    const keep = body.scrollTop;
+    tabs.replaceChildren(...TABS.map(([id, ic, title]) => h('button' + (id === tab ? '.on' : ''), { onclick: () => {
+      tab = id;
+      invoke('set_settings_tab', { tab: id });
+      key = '';
+      body.scrollTop = 0;
+      sheetRender();
+    } }, icon(ic), title())));
+    const pane = PANES[tab](cliState, draw);
+    body.replaceChildren(...pane);
+    body.scrollTop = keep;
+  };
+  const restore = h('div.foot',
+    h('span.caption', L('初めの設定はおすすめの値です。', 'The first settings are the recommended values.')), h('span.spacer'),
+    h('button.btn', { onclick: () => invoke('reset_section', { section: tab }) }, L('おすすめに戻す', 'Restore recommended')),
+    h('button.btn.primary', { onclick: () => close() }, L('完了', 'Done')));
+  const box = h('div.sheet.settings', tabs, body, restore);
+  let key = '';
+  sheetRender = () => {
+    // 打っている途中の入力は描き直さない
+    if (box.contains(document.activeElement) && document.activeElement.matches('input[type=text], input[type=password], input[type=number], textarea')) return;
+    const k = JSON.stringify([tab, S.config, S.keys, S.memoryItems, S.mcpProblems, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
+    if (k !== key) {
+      key = k;
+      draw();
+    }
+  };
+  const close = sheet(box, { onClose: () => (sheetRender = null) });
+  sheetRender();
+}
+
+const PANES = {
+  general() {
+    const g = S.config.general;
+    return [
+      section(L('動かし方', 'Running'), [
+        line(L('窓を閉じても通知領域で動き続ける', 'Keep running in the notification area after closing the window'), toggle(g.keepRunning, (v) => setConfig((c) => (c.general.keepRunning = v)))),
+        line(L('サインインしたら、窓を出さずに API を始める', 'At sign-in, start the API without opening a window'), toggle(S.openAtLogin, (v) => invoke('set_open_at_login', { on: v }))),
+        note(L('次のサインインから効きます。アプリを別の場所に動かしたら、一度このアプリを開いてください。', 'Takes effect from the next sign-in. If you move the app, open it once.')),
+      ]),
+      section(L('アップデート', 'Updates'), [
+        line(L('新しい版が出たら知らせる', 'Notify me when a new version is available'), toggle(g.checkUpdates, (v) => setConfig((c) => (c.general.checkUpdates = v)))),
+        line(h('span.secondary', L(`いまの版：${S.version}`, `Current version: ${S.version}`)),
+          S.checkingUpdate ? h('div.spinner') : null,
+          S.update ? h('button.btn', { onclick: () => invoke('open_release') }, L(`${S.update.version} を入手…`, `Get ${S.update.version}…`)) : null,
+          h('button.btn', { disabled: S.checkingUpdate, onclick: () => invoke('check_updates') }, L('今すぐ確かめる', 'Check Now'))),
+        note(L('1 日に 1 回、GitHub に最新の版を問い合わせます。送るのはアプリの名前と版だけです。自動では入れ替えません。知らせを押すとダウンロードのページが開くので、そこから入れてください。',
+          'Once a day, the app asks GitHub for the latest version. It sends only the app\'s name and version. Nothing is installed automatically: open the download page from the notice.')),
+      ]),
+      section(L('設定のファイル', 'Settings file'), [
+        line(L('場所', 'Location'), h('span.val.mono.selectable', { style: { fontSize: '11.5px' }, title: S.configPath }, S.configPath)),
+        note(L('アプリと CLI（lisorizon）は同じ設定を使います。どちらで変えても、もう一方に効きます。', 'The app and the CLI (lisorizon) share these settings. A change in one applies to the other.')),
+        line('', h('button.btn', { onclick: () => invoke('reveal', { what: 'config' }) }, L('エクスプローラーで見る', 'Show in Explorer'))),
+      ]),
+      section(L('言葉', 'Language'), [note(L('画面の言葉は、Windows の表示言語に合わせて日本語か英語になります。', 'The app uses Japanese or English, following your Windows display language.'))]),
+      section(null, [line(L('ライセンス', 'Licenses'), h('button.btn', { onclick: () => openLicenses() }, L('見る…', 'View…')))]),
+    ];
+  },
+
+  protection() {
+    const s = S.protection;
+    return [
+      section(L('保護の強さ', 'Protection level'), [
+        h('div.line', h('div.radio', Object.keys(LEVEL).map((k) =>
+          h('label', h('input', { type: 'radio', name: 'level', checked: S.config.protection.level === k, onchange: () => setConfig((c) => (c.protection.level = k)) }), LEVEL[k]())))),
+        line(L('遅くし始める', 'Starts slowing'), h('span.val.digits', Math.round(s.start_c) + '℃')),
+        line(L('一番遅くする', 'Slowest at'), h('span.val.digits', Math.round(s.slowest_c) + '℃')),
+        line(L('止める', 'Pauses at'), h('span.val.digits', Math.round(s.halt_c) + '℃')),
+        line(L('スワップで止める', 'Pauses at swap'), h('span.val.digits', s.swap_halt_gb.toFixed(0) + ' GB')),
+        line(L('電池で止める', 'Pauses on battery below'), h('span.val.digits', s.battery_floor_percent + '%')),
+        note(L('最低限の保護は切れません。長い会話やエージェントの作業でも、熱やスワップが増えれば速さを落とし、止めます。温度を読めない PC では、Windows が知らせる熱の制限とメモリ・スワップで守ります。',
+          "Basic protection can't be turned off. Even during long chats and agent work, the AI slows down or pauses when heat or swap rises. On PCs whose temperature can't be read, Windows' thermal throttling signal, memory and swap are used.")),
+      ]),
+    ];
+  },
+
+  models() {
+    const m = S.config.models;
+    const mins = [5, 10, 15, 30, 60, 120];
+    if (!mins.includes(m.unloadAfterMinutes)) mins.push(m.unloadAfterMinutes);
+    const opts = [];
+    for (let p = 50; p <= 85; p += 5) opts.push([p, L(`${p}%（${Math.round((S.memoryGB * p) / 100)} GB）`, `${p}% (${Math.round((S.memoryGB * p) / 100)} GB)`)]);
+    return [
+      section(L('モデル', 'Models'), [
+        line(L('モデルに使うメモリ', 'Memory for models'), select(m.memoryPercent, opts, (v) => setConfig((c) => (c.models.memoryPercent = +v)))),
+        note(L('読み込むモデルと会話の記憶の合計の上限です。この中でも、ほかのアプリが使っていて空きが足りないときは読み込みません。', "The upper limit for loaded models and conversation memory. Even within it, a model isn't loaded when other apps leave too little free memory.")),
+        line(L('使っていないモデルを降ろす', 'Unload unused models after'), select(m.unloadAfterMinutes, mins.map((n) => [n, L(`${n} 分後`, `${n} min`)]), (v) => setConfig((c) => (c.models.unloadAfterMinutes = +v)))),
+        note(L('PC のメモリが足りなくなりそうなときや、スワップへ書き出し始めたときは、時間を待たずにすぐ降ろします。次に送ると読み込み直します。', 'When your PC runs low on memory or starts writing to swap, models are unloaded right away. They load again when you send the next message.')),
+        line(L('GPU で動かす（Vulkan）', 'Run on the GPU (Vulkan)'), toggle(m.gpu, (v) => setConfig((c) => (c.models.gpu = v)))),
+        note(L('Intel Arc・NVIDIA・AMD の GPU で速く動きます。うまく動かないときはオフにすると CPU で動きます（次に読み込むときから）。', 'Runs faster on Intel Arc, NVIDIA and AMD GPUs. Turn it off to use the CPU if something goes wrong (from the next load).')),
+        line(L('モデルのフォルダ', 'Model folder'), h('span.val', { title: S.folder }, tilde(S.folder)),
+          h('button.btn', { onclick: async () => {
+            const f = await chooseFolder(L('モデルのフォルダを選んでください', 'Choose the model folder'));
+            if (f) setConfig((c) => (c.models.folder = f));
+          } }, L('選ぶ…', 'Choose…'))),
+      ]),
+    ];
+  },
+
+  chat() {
+    const c0 = S.config.chat;
+    const sizes = [4096, 8192, 16384, 24576, 32768, 49152, 65536, 98304, 131072];
+    const temp = h('span.digits', { style: { width: '30px' } }, c0.temperature.toFixed(1));
+    const slider = h('input', { type: 'range', min: 0, max: 1.5, step: 0.1, value: c0.temperature });
+    slider.oninput = () => (temp.textContent = (+slider.value).toFixed(1));
+    slider.onchange = () => setConfig((c) => (c.chat.temperature = +slider.value));
+    const instr = h('textarea.field', { value: c0.instructions, placeholder: '' });
+    instr.addEventListener('change', () => setConfig((c) => (c.chat.instructions = instr.value)));
+    return [
+      section(L('会話の長さの上限', 'Conversation length limit'), [
+        h('div.line', h('div.radio',
+          h('label', h('input', { type: 'radio', name: 'cm', checked: c0.contextMode === 'auto', onchange: () => setConfig((c) => (c.chat.contextMode = 'auto')) }), L('自動：メモリとモデルから決める（おすすめ）', 'Automatic: from memory and the model (recommended)')),
+          h('label', h('input', { type: 'radio', name: 'cm', checked: c0.contextMode === 'manual', onchange: () => setConfig((c) => (c.chat.contextMode = 'manual')) }), L('自分で決める', 'Set it myself')))),
+        c0.contextMode === 'manual' ? line(L('上限（字句）', 'Limit (tokens)'), select(c0.contextTokens, sizes.map((n) => [n, n / 1024 + 'k']), (v) => setConfig((c) => (c.chat.contextTokens = +v)))) : null,
+        c0.contextMode === 'manual' ? line(L('作業モードやほかのアプリからの頼みでは、メモリの上限まで大きくする', 'Grow to the memory limit for work mode and API requests'), toggle(c0.growForWork, (v) => setConfig((c) => (c.chat.growForWork = v)))) : null,
+        S.limits && S.chatModel ? line(L(`いまの上限（${S.chatModel}）`, `Current limit (${S.chatModel})`), h('span.val', L(`ふつう ${Math.round(S.limits.chat / 1024)}k ・作業 ${Math.round(S.limits.work / 1024)}k`, `chat ${Math.round(S.limits.chat / 1024)}k · work ${Math.round(S.limits.work / 1024)}k`))) : null,
+        note(L('自動では、ふつうの会話は 32k まで、作業はメモリの許すかぎり大きくします。メモリの上限を超える値は使いません。', 'Automatic uses up to 32k for chats and as much as memory allows for work. Values over the memory limit are never used.')),
+        line(L('上限に近づいたら、それまでの会話を要約して縮める', 'Summarize earlier messages near the limit'), toggle(c0.autoCompact, (v) => setConfig((c) => (c.chat.autoCompact = v)))),
+      ]),
+      section(L('返事', 'Replies'), [
+        line(L('返事の長さの上限', 'Reply length limit'), select(c0.maxOutputTokens, [1024, 2048, 4096, 8192].map((n) => [n, String(n)]), (v) => setConfig((c) => (c.chat.maxOutputTokens = +v)))),
+        line(L('ゆらぎ（temperature）', 'Temperature'), slider, temp),
+      ]),
+      section(L('自分への指示', 'Custom instructions'), [h('div.line.col', instr), note(L('いつも AI に渡します。例：「日本語で短く答えて」「私は小学校の先生です」', 'Always given to the AI. For example: "Answer briefly" or "I\'m a teacher."'))]),
+      section(L('覚えておくこと', 'Memory'), [
+        line(L('覚えておくことを使う', 'Use memory'), toggle(c0.memory, (v) => setConfig((c) => (c.chat.memory = v)))),
+        note(L('AI が覚えたいときは、毎回あなたにたずねます。覚えたことは次の会話から使います。', 'The AI asks you every time before saving something. Saved items are used in later chats.')),
+        ...S.memoryItems.map((m) => line(h('span.selectable', m.text), h('button.link-btn', { title: L('消す', 'Delete'), onclick: () => invoke('forget', { id: m.id }) }, icon('trash')))),
+        S.memoryItems.length ? line('', h('button.btn.danger', { onclick: () => invoke('forget_all') }, L('すべて忘れる', 'Forget everything'))) : note(L('まだ何も覚えていません。', 'Nothing saved yet.')),
+      ]),
+      section(L('会話の保存', 'History'), [
+        line(L('会話を保存する', 'Save conversations'), toggle(c0.saveHistory, (v) => setConfig((c) => (c.chat.saveHistory = v)))),
+        line('', h('button.btn', { onclick: () => invoke('reveal', { what: 'conversations' }) }, L('保存した会話をエクスプローラーで見る', 'Show saved chats in Explorer'))),
+      ]),
+    ];
+  },
+
+  agent() {
+    const a = S.config.agent;
+    const tools = h('details.disclose', { style: { padding: '9px 12px' } },
+      h('summary', icon('chevron-right', 'chev'), L('道具ごとのオン・オフ', 'Turn tools on or off')),
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '10px', color: 'var(--text)' } },
+        S.tools.map((t) => h('div', { style: { display: 'flex', alignItems: 'center' } }, h('span', { style: { flex: 1 } }, L(t.ja, t.en)),
+          toggle(a.enabled[t.name] !== false, (v) => setConfig((c) => {
+            if (v) delete c.agent.enabled[t.name];
+            else c.agent.enabled[t.name] = false;
+          }))))));
+    tools.open = !!openSettings.toolsOpen;
+    tools.addEventListener('toggle', () => (openSettings.toolsOpen = tools.open));
+    const mcpName = textField('', L('名前', 'Name'), () => {}, { style: { width: '90px' } });
+    const mcpCmd = textField('', L('コマンド（例：npx）', 'Command (e.g. npx)'), () => {}, { style: { width: '140px' } });
+    const mcpArgs = textField('', L('引数（空白で区切る）', 'Arguments (space-separated)'), () => {}, { style: { flex: 1 } });
+    return [
+      section(L('道具', 'Tools'), [
+        line(L('会話で道具を使う', 'Use tools in chats'), toggle(a.tools, (v) => setConfig((c) => (c.agent.tools = v)))),
+        line(L('許す範囲', 'Approval'), select(a.approval, Object.keys(APPROVAL).map((k) => [k, APPROVAL[k]()]), (v) => setConfig((c) => (c.agent.approval = v)))),
+        note(L('読むだけの道具はたずねずに使います。「覚える」はいつもたずねます。', 'Read-only tools run without asking. Remembering always asks.')),
+        tools,
+      ]),
+      section(L('ふだんの会話で使ってよいフォルダ', 'Folders for everyday chats'), [
+        ...a.folders.map((f) => line(h('span', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, icon('folder'), tilde(f)),
+          h('button.link-btn', { title: L('外す', 'Remove'), onclick: () => setConfig((c) => (c.agent.folders = c.agent.folders.filter((x) => x !== f))) }, icon('minus')))),
+        line('', h('button.btn', { onclick: async () => {
+          const f = await chooseFolder(L('AI が読んだり整理したりしてよいフォルダ', 'A folder the AI may read and organize'));
+          if (f && !S.config.agent.folders.includes(f)) setConfig((c) => c.agent.folders.push(f));
+        } }, L('フォルダを足す…', 'Add folder…'))),
+        note(L('AI はここに足したフォルダの中だけを読み、整理できます。作業モードでは、会話ごとに選んだ作業フォルダを使います。', 'The AI can read and organize only inside these folders. Work mode uses the folder chosen for each session.')),
+      ]),
+      section(L('作業モードのコマンド', 'Commands in work mode'), [
+        line(L('コマンドにネットを使わせる', 'Let commands use the network'), toggle(a.commandNetwork, (v) => setConfig((c) => (c.agent.commandNetwork = v)))),
+        line(L(`時間の上限：${a.commandTimeout} 秒`, `Time limit: ${a.commandTimeout} s`), stepper(a.commandTimeout, 10, 1800, 10, (v) => setConfig((c) => (c.agent.commandTimeout = v)))),
+        line(L(`1 回の頼みで道具を使える回数：${a.maxSteps}`, `Tool steps per request: ${a.maxSteps}`), stepper(a.maxSteps, 1, 100, 1, (v) => setConfig((c) => (c.agent.maxSteps = v)))),
+        note(L('コマンドは囲い（Windows の AppContainer）の中で PowerShell として動き、書き込めるのは作業フォルダと一時フォルダだけです。', 'Commands run as PowerShell inside a Windows AppContainer sandbox and can write only to the work folder and temporary folders.')),
+      ]),
+      section(L('MCP（外の道具）', 'MCP (external tools)'), [
+        ...a.mcp.map((s, i) => h('div.line',
+          h('div.lbl', h('div', s.name), h('div.mono.caption', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, [s.command, ...s.args].join(' ')),
+            S.mcpProblems[s.name] ? h('div.caption.c-pink', S.mcpProblems[s.name]) : null),
+          toggle(s.enabled, (v) => setConfig((c) => (c.agent.mcp[i].enabled = v))),
+          h('button.link-btn', { title: L('消す', 'Delete'), onclick: () => setConfig((c) => c.agent.mcp.splice(i, 1)) }, icon('trash')))),
+        h('div.line', mcpName, mcpCmd, mcpArgs, h('button.btn', { onclick: () => {
+          const name = mcpName.value.trim(), command = mcpCmd.value.trim();
+          if (!name || !command || S.config.agent.mcp.some((s) => s.name === name)) return;
+          setConfig((c) => c.agent.mcp.push({ name, command, args: mcpArgs.value.split(' ').filter(Boolean), env: {}, enabled: true }));
+        } }, L('足す', 'Add'))),
+        note(L('MCP のプログラムは、あなたの PC で囲いなしに動きます。信頼できるものだけを足してください。読むだけと示された道具以外は、使う前にたずねます。', 'MCP programs run on your PC without a sandbox. Add only ones you trust. Tools not marked read-only ask before use.')),
+      ]),
+    ];
+  },
+
+  web() {
+    const w = S.config.web;
+    return [
+      section(L('Web で調べる', 'Web search'), [
+        line(L('AI に Web で調べさせる', 'Let the AI search the web'), toggle(w.enabled, (v) => setConfig((c) => (c.web.enabled = v)))),
+        note(L('オンにすると、調べる言葉と開くページの住所が PC の外（検索のサービスや Web のサイト）に送られます。AI のモデル自体はこの PC で動いたままです。', 'When on, search words and page addresses are sent outside your PC (to the search service and websites). The AI model itself still runs on this PC.')),
+        line(L('検索に使うところ', 'Search service'), select(w.provider, [['duckduckgo', 'DuckDuckGo'], ['brave', 'Brave Search API'], ['searxng', 'SearXNG']], (v) => setConfig((c) => (c.web.provider = v)), !w.enabled)),
+        w.provider === 'brave' ? line(L('Brave Search の API キー', 'Brave Search API key'), textField(w.braveKey, '', (v) => setConfig((c) => (c.web.braveKey = v)), { secret: true, style: { width: '260px' } })) : null,
+        w.provider === 'searxng' ? line(L('SearXNG の住所', 'SearXNG address'), textField(w.searxngURL, 'http://192.168.1.10:8080', (v) => setConfig((c) => (c.web.searxngURL = v)), { style: { width: '260px' } })) : null,
+        note(L('AI はこの PC の中や家のネットワークの機械のページは開けません（API を外から動かされないため）。', "The AI can't open pages on this PC or your local network, so it can't be used to reach the API.")),
+      ]),
+    ];
+  },
+
+  api() {
+    const api = S.config.api;
+    const port = h('input', { type: 'number', min: 1024, max: 65535, value: api.port, disabled: S.serverOn, style: { width: '90px' } });
+    port.addEventListener('change', () => {
+      const p = +port.value;
+      if (p >= 1024 && p <= 65535) setConfig((c) => (c.api.port = p));
+    });
+    const keyName = textField('', L('アプリの名前', 'App name'), () => {}, { style: { flex: 1 } });
+    let pr = 'normal', manage = false;
+    const prSel = select(pr, Object.keys(PRIORITY).map((k) => [k, PRIORITY[k]()]), (v) => (pr = v));
+    const manageBox = h('label', { style: { display: 'flex', gap: '5px', alignItems: 'center' }, title: L('モデルの読み込み・降ろす・ダウンロードを頼める', 'Can load, unload and download models') },
+      h('input', { type: 'checkbox', onchange: (e) => (manage = e.target.checked) }), L('管理', 'Manage'));
+    return [
+      section(L('つなぎ方', 'Connection'), [
+        line(L('ほかのアプリから使う', 'Allow other apps'), toggle(S.serverOn, (v) => invoke('toggle_server', { on: v }))),
+        S.serverOn ? line(L('住所', 'Address'), h('span.val.mono.selectable', `http://127.0.0.1:${S.port}/v1`)) : null,
+        line(L('ポート', 'Port'), S.serverOn ? h('span.caption', L('変えるときは API を止めてください。', 'Turn the API off to change it.')) : null, port),
+        note(L('この PC の中（127.0.0.1）だけで受けます。ほかの機械からは使えません。', "Only this PC (127.0.0.1) can connect. Other devices can't.")),
+        line(L('頼みに書かれた名前でモデルを読み込む', 'Load models by the name in the request'), toggle(api.autoLoad, (v) => setConfig((c) => (c.api.autoLoad = v)))),
+        note(L('オンなら、アプリが "model" に書いたモデルを読み込みます。メモリが足りなければ、使っていないモデルを降ろし、使い中なら空くのを待ちます。', 'When on, the model named in "model" is loaded. If memory is short, idle models are unloaded; models in use are waited for.')),
+      ]),
+      section(L('アプリごとの鍵', 'API keys'), [
+        line(L('鍵のないアプリは使えないようにする', 'Require an API key'), toggle(api.requireKey, (v) => setConfig((c) => (c.api.requireKey = v)), !S.keys.length && !api.requireKey)),
+        note(L('鍵は「Authorization: Bearer <鍵>」で送ります。オフでも、鍵を送ったアプリにはその優先度が使われます。CLI は自分の鍵を使うので、オンでも使えます。', 'Apps send the key as "Authorization: Bearer <key>". Even when off, an app that sends a key gets that key\'s priority. The CLI uses its own key, so it works either way.')),
+        S.keys.length ? null : note(L('鍵はまだありません。', 'No keys yet.')),
+        ...S.keys.map((k) => keyRow(k)),
+        h('div.line', keyName, prSel, manageBox, h('button.btn', { onclick: () => {
+          if (keyName.value.trim()) invoke('add_key', { name: keyName.value, priority: pr, canManage: manage });
+        } }, L('鍵を作る', 'Create key'))),
+        note(L('優先度の高い頼みが先に動きます。同じ優先度なら、アプリごとにかわりばんこです。鍵のないアプリは「ふつう」、この画面の会話は「高い」です。新しい鍵は、すでに読み込んだモデルだけ使えます（「…」で変えられます）。', 'Higher-priority requests run first; apps with the same priority take turns. Apps without a key are Normal; chats in this app are High. New keys can use only models that are already loaded (change this with “…”).')),
+        note(L('どのアプリも、同時に頼めるのは 4 件まで（全体で 16 件）です。保護で止まっているときや、保護のためにモデルを降ろした直後（5 分）は、待たせずに「あとで」（Retry-After）と返します。', 'Each app can have up to 4 requests at once (16 in total). While protection is pausing the AI, or for 5 minutes after models were unloaded for protection, requests get an immediate “try later” (Retry-After) instead of waiting.')),
+      ]),
+    ];
+  },
+
+  cli(st, redraw) {
+    if (st.installed === undefined) {
+      st.installed = null;
+      invoke('cli_installed').then((p) => {
+        st.installed = p || false;
+        redraw();
+      });
+    }
+    const examples = [
+      ['lisorizon', L('端末で会話する', 'Chat in the terminal')],
+      ['lisorizon "質問"', L('1 回だけ聞く', 'Ask once')],
+      ['lisorizon agent', L('いまのフォルダで作業する', 'Work in the current folder')],
+      ['lisorizon exec --work "…"', L('作業を 1 回だけ頼む', 'Run one task')],
+      ['lisorizon models', L('モデルの一覧', 'List models')],
+      ['lisorizon status', L('保護とモデルの様子', 'Protection and model status')],
+      ['lisorizon config set chat.temperature 0.5', L('設定を変える', 'Change a setting')],
+      ['lisorizon help', L('すべての使い方', 'All commands')],
+    ];
+    const act = (install) => invoke('cli_install', { install }).then((m) => {
+      st.message = m;
+      st.installed = undefined;
+      redraw();
+    });
+    const c = S.config.cli;
+    return [
+      section(L('コマンドを入れる', 'Install the command'), [
+        st.installed ? line(L('入っている場所', 'Installed at'), h('span.val.mono', st.installed)) : note(st.installed === null ? '…' : L('まだ入っていません。', 'Not installed yet.')),
+        h('div.line', h('button.btn', { onclick: () => act(true) }, st.installed ? L('入れ直す', 'Reinstall') : L('lisorizon コマンドを入れる', 'Install the lisorizon command')),
+          st.installed ? h('button.btn', { onclick: () => act(false) }, L('外す', 'Uninstall')) : null),
+        st.message ? note(st.message) : null,
+        note(L('アプリと同じフォルダの bin を、あなたの PATH に足します（管理者の許しは要りません）。入れたあとに開いた端末で使えます。', 'Adds the bin folder next to the app to your PATH (no administrator rights needed). Works in terminals opened afterwards.')),
+      ]),
+      section(L('使い方', 'Usage'), [h('div.line', h('div.examples', examples.map(([cmd, what]) => [h('span.mono.selectable', cmd), h('span.secondary', what)])))]),
+      section(L('CLI の設定', 'CLI settings'), [
+        line(L('アプリが動いていなければ、窓を出さずに起こす', "Start the app without a window if it isn't running"), toggle(c.launchApp, (v) => setConfig((x) => (x.cli.launchApp = v)))),
+        line(L('考えた過程を端末に出す', 'Show thinking in the terminal'), toggle(c.showThinking, (v) => setConfig((x) => (x.cli.showThinking = v)))),
+        note(L('CLI はアプリの API を通して AI を使うので、保護・メモリの上限・順番待ちがそのまま効きます。', 'The CLI uses the AI through the app\'s API, so protection, memory limits and queueing all still apply.')),
+      ]),
+    ];
+  },
+};
+
+/** 鍵の 1 行（優先度・管理・決まり・消す） */
+function keyRow(k) {
+  const upd = (patch) => invoke('update_key', Object.assign({ id: k.id, priority: k.priority, canManage: k.canManage, autoLoad: k.autoLoad, models: k.models, maxTokens: k.maxTokens }, patch));
+  const rules = h('button.link-btn', { title: L('このアプリの決まり', 'Rules for this app') }, icon('ellipsis'));
+  rules.onclick = () => {
+    const names = S.models.map((m) => m.name);
+    const items = [
+      { header: L('モデルの自動の読み込み', 'Auto-load models') },
+      { label: L('しない（読み込み済みのモデルだけ）', 'Off (loaded models only)'), on: k.autoLoad === false, run: () => upd({ autoLoad: false }) },
+      { label: L('する', 'On'), on: k.autoLoad === true, run: () => upd({ autoLoad: true }) },
+      { label: L('API の設定に従う', 'Follow the API setting'), on: k.autoLoad == null, run: () => upd({ autoLoad: null }) },
+      '-',
+      { header: L('使えるモデル', 'Models it can use') },
+      { label: L('すべて', 'All'), on: k.models == null, run: () => upd({ models: k.models == null ? S.loaded.map((m) => m.name) : null }) },
+      ...names.map((n) => ({ label: n, on: k.models == null || k.models.includes(n), run: () => {
+        let list = k.models == null ? [...names] : [...k.models];
+        list = list.includes(n) ? list.filter((x) => x !== n) : [...list, n];
+        upd({ models: list.length === names.length && names.every((x) => list.includes(x)) ? null : list });
+      } })),
+      '-',
+      { header: L('返事の長さの上限', 'Reply length limit') },
+      { label: L('なし', 'None'), on: k.maxTokens == null, run: () => upd({ maxTokens: null }) },
+      ...[512, 1024, 2048, 4096, 8192].map((n) => ({ label: L(`${n} 字句`, `${n} tokens`), on: k.maxTokens === n, run: () => upd({ maxTokens: n }) })),
+    ];
+    menu(rules, items);
+  };
+  const manage = h('label', { style: { display: 'flex', gap: '5px', alignItems: 'center' }, title: L('モデルの読み込み・降ろす・ダウンロードを頼める', 'Can load, unload and download models') },
+    h('input', { type: 'checkbox', checked: k.canManage, onchange: (e) => upd({ canManage: e.target.checked }) }), L('管理', 'Manage'));
+  return h('div.line',
+    h('div.lbl', h('div', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, k.name), h('div.mono.caption', 'lsk-…' + k.hint)),
+    select(k.priority, Object.keys(PRIORITY).map((p) => [p, PRIORITY[p]()]), (v) => upd({ priority: v })),
+    manage, rules,
+    h('button.link-btn', { title: L('鍵を消す', 'Delete key'), onclick: () => invoke('remove_key', { id: k.id }) }, icon('trash')));
+}
+
+// MARK: ライセンス
+
+function openLicenses() {
+  const pages = [['app', L('このアプリ（MIT）', 'This app (MIT)')], ['brand', L('ロゴ', 'Logo')], ['parts', L('使っている部品', 'Components')]];
+  const text = h('pre.box.mono.selectable', { style: { flex: 1, maxHeight: 'none', margin: 0, fontSize: '11px', whiteSpace: 'pre-wrap' } });
+  const seg = h('div', { style: { display: 'flex', gap: '4px', background: 'var(--quaternary)', padding: '3px', borderRadius: '8px' } });
+  const show = (id) => {
+    seg.replaceChildren(...pages.map(([p, title]) => h('button.btn', { style: { flex: 1, border: 0, background: p === id ? 'var(--surface)' : 'transparent' }, onclick: () => show(p) }, title)));
+    invoke('license', { page: id }).then((t) => {
+      text.textContent = t;
+      text.scrollTop = 0;
+    });
+  };
+  const box = h('div.sheet', { style: { width: '700px', height: '560px', padding: '20px', gap: '12px' } },
+    h('div', { style: { fontSize: '18px', fontWeight: 600 } }, L('ライセンス', 'Licenses')),
+    h('div.secondary', L('コードは MIT License です。lisorizon のロゴは対象外です。AI モデルの条件は、モデルごとに違います。', 'The code is under the MIT License. The lisorizon logo is not. Each AI model has its own terms.')),
+    seg, text,
+    h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button.btn.primary', { onclick: () => close() }, L('閉じる', 'Close'))));
+  const close = sheet(box);
+  show('app');
+}

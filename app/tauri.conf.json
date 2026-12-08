@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "lisorizon-winX",
+  "identifier": "com.lisorizon.winx",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "lisorizon-winX",
+        "width": 1080,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 560,
+        "visible": false,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": { "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: asset:; style-src 'self' 'unsafe-inline'" }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "resources": { "../LICENSE": "LICENSE.txt", "../BRAND_GUIDELINES.md": "BRAND_GUIDELINES.md", "../THIRD_PARTY_LICENSES.txt": "THIRD_PARTY_LICENSES.txt" },
+    "externalBin": [],
+    "windows": { "nsis": { "installMode": "currentUser", "languages": ["Japanese", "English"] } }
+  }
+}

@@ -1,1 +1,186 @@
-fn main(){}
+//! lisorizon-winX：PC を守りながら、ローカルの LLM を動かすアプリ（Windows 版）
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod cli_install;
+mod commands;
+mod login;
+mod state;
+mod tray;
+
+use state::App;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+
+/// 起動の指定：--hidden（窓を出さない）・--serve（API を始める）・--port <番号>・--load-model <名前>
+#[derive(Default, Debug)]
+struct Args {
+    hidden: bool,
+    serve: bool,
+    port: Option<u16>,
+    load_model: Option<String>,
+}
+
+fn parse(args: &[String]) -> Args {
+    let mut a = Args::default();
+    let mut it = args.iter().skip(1);
+    while let Some(s) = it.next() {
+        match s.as_str() {
+            "--hidden" | "-hidden" => a.hidden = true,
+            "--serve" | "-serve" => a.serve = true,
+            "--port" | "-port" => a.port = it.next().and_then(|p| p.parse().ok()).filter(|p| *p >= 1024),
+            "--load-model" | "-loadModel" => a.load_model = it.next().cloned(),
+            _ => {}
+        }
+    }
+    a
+}
+
+pub fn show_main(h: &AppHandle) {
+    if let Some(w) = h.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        // 窓を開くたびに起動画面を出す
+        let _ = tauri::Emitter::emit(h, "shown", ());
+    }
+}
+
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// GPU の計算を終えてから閉じる
+pub fn quit(h: &AppHandle) {
+    if QUITTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(w) = h.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    let app = h.state::<Arc<App>>().inner().clone();
+    let h = h.clone();
+    tauri::async_runtime::spawn(async move {
+        app.shutdown().await;
+        state::remove_running();
+        h.exit(0);
+    });
+}
+
+fn main() {
+    let args = parse(&std::env::args().collect::<Vec<_>>());
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|h, argv, _cwd| {
+            // 2 つめに開いたときは、動いている方で受ける（CLI の「起こす」もここに来る）
+            let a = parse(&argv);
+            let app = h.state::<Arc<App>>().inner().clone();
+            if a.serve {
+                tauri::async_runtime::spawn(async move { app.toggle_server(true, false).await });
+            }
+            if !a.hidden {
+                show_main(h);
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let state = App::new(handle.clone(), args.hidden, args.port);
+            app.manage(state.clone());
+            tray::create(&handle)?;
+            let (serve, load) = (args.serve, args.load_model.clone());
+            tauri::async_runtime::spawn(async move { state.launch(serve, load).await });
+            if !args.hidden {
+                show_main(&handle);
+            }
+            Ok(())
+        })
+        .on_window_event(|w, e| {
+            if let WindowEvent::CloseRequested { api, .. } = e {
+                if w.label() != "main" || QUITTING.load(Ordering::SeqCst) {
+                    return;
+                }
+                api.prevent_close();
+                let app = w.app_handle().state::<Arc<App>>().inner().clone();
+                let keep = app.ui.lock().config.general.keep_running || app.hidden;
+                if keep {
+                    // 窓を閉じても、通知領域で動き続ける
+                    let _ = w.hide();
+                } else {
+                    quit(w.app_handle());
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::snapshot,
+            commands::current,
+            commands::set_config,
+            commands::reset_section,
+            commands::set_settings_tab,
+            commands::dismiss_error,
+            commands::new_conversation,
+            commands::open_conversation,
+            commands::delete_conversation,
+            commands::rename_conversation,
+            commands::search,
+            commands::send,
+            commands::stop,
+            commands::answer,
+            commands::attach,
+            commands::remove_attachment,
+            commands::set_workspace,
+            commands::set_conversation_options,
+            commands::review,
+            commands::compact,
+            commands::refresh_models,
+            commands::set_chat_model,
+            commands::load_model,
+            commands::unload_model,
+            commands::unload_all,
+            commands::set_vision,
+            commands::start_download,
+            commands::cancel_download,
+            commands::forget,
+            commands::forget_all,
+            commands::reload_memory,
+            commands::toggle_server,
+            commands::add_key,
+            commands::remove_key,
+            commands::update_key,
+            commands::clear_new_key,
+            commands::check_updates,
+            commands::open_link,
+            commands::open_release,
+            commands::set_open_at_login,
+            commands::reveal,
+            commands::reveal_models,
+            commands::copy_text,
+            commands::license,
+            commands::cli_installed,
+            commands::cli_install,
+            commands::quit,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building lisorizon-winX")
+        .run(|h, e| {
+            if let RunEvent::ExitRequested { code, api, .. } = e {
+                // 窓をすべて閉じても、終了の操作をするまでは動き続ける
+                if code.is_none() && !QUITTING.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                    let _ = h;
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_launch_arguments() {
+        let a = parse(&["x".into(), "--serve".into(), "--hidden".into(), "--port".into(), "18081".into(), "--load-model".into(), "gemma".into()]);
+        assert!(a.serve && a.hidden);
+        assert_eq!(a.port, Some(18081));
+        assert_eq!(a.load_model.as_deref(), Some("gemma"));
+        assert_eq!(parse(&["x".into(), "--port".into(), "80".into()]).port, None);
+    }
+}

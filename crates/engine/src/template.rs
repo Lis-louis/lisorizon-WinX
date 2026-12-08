@@ -16,6 +16,8 @@ pub struct ChatTemplate {
     pub source: String,
     pub bos: String,
     pub eos: String,
+    /// 道具を呼んだ発言の文を、結果のあとに置く形か（Gemma 4）
+    answers_after_tools: bool,
 }
 
 fn raise_exception(msg: String) -> Result<J, Error> {
@@ -38,7 +40,8 @@ impl ChatTemplate {
         env.set_trim_blocks(true);
         env.set_lstrip_blocks(true);
         env.add_template_owned("chat", source.clone())?;
-        Ok(ChatTemplate { env, source, bos: bos.into(), eos: eos.into() })
+        let answers_after_tools = source.contains("<|tool_response>");
+        Ok(ChatTemplate { env, source, bos: bos.into(), eos: eos.into(), answers_after_tools })
     }
 
     /// 考える過程を切り替える印を持つか
@@ -54,6 +57,11 @@ impl ChatTemplate {
             let mut m = Map::new();
             m.insert("role".into(), json!(t.role));
             let mut content = t.content.clone();
+            // Gemma 4 の形は、道具を呼んだ発言の文を「道具の結果のあとの答え」として置き、発言を閉じてしまう。
+            // 呼ぶ前の前置きは渡さず、結果のあとをモデルに続けさせる
+            if self.answers_after_tools && !t.tool_calls.is_empty() {
+                content.clear();
+            }
             if !t.images.is_empty() {
                 // 画像は文の前に置く
                 let marks: String = t.images.iter().map(|_| format!("{MEDIA_MARKER}\n")).collect();
@@ -124,7 +132,7 @@ mod tests {
     fn gemma4_template_renders_tools() {
         let Ok(src) = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/gemma4.jinja")) else { return };
         let t = ChatTemplate::new(Some(&src), "<bos>", "<eos>").unwrap();
-        let mut a = turn("assistant", "");
+        let mut a = turn("assistant", "Let me calculate.");
         a.tool_calls = vec![FunctionCall { id: "c1".into(), name: "calculate".into(), arguments: r#"{"expression":"1+2"}"#.into() }];
         let mut tool = turn("tool", "3");
         tool.tool_call_id = Some("c1".into());
@@ -132,5 +140,8 @@ mod tests {
         let (s, _) = t.render(&req(vec![turn("system", "sys"), turn("user", "1+2?"), a, tool], tools)).unwrap();
         assert!(s.starts_with("<bos><|turn>system\nsys<|tool>declaration:calculate"), "{s}");
         assert!(s.contains("<|tool_call>call:calculate{expression:<|\"|>1+2<|\"|>}<tool_call|><|tool_response>response:calculate{value:<|\"|>3<|\"|>}<tool_response|>"), "{s}");
+        // 前置きは結果のあとに置かず、発言を開いたままにする
+        assert!(s.ends_with("<tool_response|>"), "{s}");
     }
 }
+

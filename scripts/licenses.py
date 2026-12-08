@@ -1,0 +1,78 @@
+"""THIRD_PARTY_LICENSES.txt を作る：アプリに入る Rust の部品と llama.cpp のライセンス文を集める。
+
+使い方：python scripts/licenses.py
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NAMES = ("LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE.md", "LICENSE.txt", "COPYING", "LICENSE-BSD", "LICENSE-ZLIB", "UNLICENSE", "NOTICE")
+
+
+def main():
+    meta = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"], cwd=ROOT))
+    ours = set(meta["workspace_members"])
+    # アプリと CLI が実際に使う部品だけ（開発用の部品は除く）
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    keep, todo = set(), [m for m in ours]
+    while todo:
+        i = todo.pop()
+        if i in keep:
+            continue
+        keep.add(i)
+        for d in nodes[i]["deps"]:
+            if any(k["kind"] in (None, "normal", "build") for k in d["dep_kinds"]):
+                todo.append(d["pkg"])
+    pkgs = sorted((p for p in meta["packages"] if p["id"] in keep and p["id"] not in ours), key=lambda p: (p["name"], p["version"]))
+
+    out = [
+        "lisorizon-winX が使っている部品のライセンス / Third-party licenses",
+        "=" * 72,
+        "",
+        "このアプリには、次の部品が入っています。それぞれの条件に従って使っています。",
+        "This app includes the following components, used under their licenses.",
+        "",
+    ]
+    for p in pkgs:
+        out.append(f"- {p['name']} {p['version']}  ({p.get('license') or 'see below'})")
+    out += ["", "", "llama.cpp / ggml (MIT License)", "-" * 72]
+    llama = find_llama_license(meta)
+    out.append(llama or "Copyright (c) 2023-2024 The ggml authors\n\nMIT License (see https://github.com/ggml-org/llama.cpp/blob/master/LICENSE)")
+    seen = set()
+    for p in pkgs:
+        d = os.path.dirname(p["manifest_path"])
+        for n in NAMES:
+            f = os.path.join(d, n)
+            if os.path.isfile(f):
+                text = open(f, encoding="utf-8", errors="replace").read().strip()
+                key = (n, hash(text))
+                head = f"{p['name']} {p['version']} — {n}"
+                out += ["", "", head, "-" * 72]
+                out.append("(same text as above: " + seen_names[key] + ")" if key in seen else text)
+                if key not in seen:
+                    seen.add(key)
+                    seen_names[key] = head
+    open(os.path.join(ROOT, "THIRD_PARTY_LICENSES.txt"), "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
+    print(f"{len(pkgs)} packages")
+
+
+seen_names = {}
+
+
+def find_llama_license(meta):
+    for p in meta["packages"]:
+        if p["name"] == "llama-cpp-sys-2":
+            d = os.path.dirname(p["manifest_path"])
+            for sub in ("llama.cpp/LICENSE", "LICENSE"):
+                f = os.path.join(d, sub)
+                if os.path.isfile(f):
+                    return open(f, encoding="utf-8", errors="replace").read().strip()
+    return None
+
+
+if __name__ == "__main__":
+    sys.exit(main())

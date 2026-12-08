@@ -36,6 +36,11 @@ pub fn thermal_from_passive(limit: Option<f64>) -> ThermalLevel {
     }
 }
 
+/// ページの書き出しを「スワップしている」と数えるほど、メモリが窮屈か
+pub fn memory_is_tight(low_notification: bool, available_fraction: f64) -> bool {
+    low_notification || available_fraction < 0.20
+}
+
 /// 空きの割合と Windows の知らせから、メモリの段階を決める
 pub fn memory_level(low_notification: bool, available_fraction: f64) -> MemoryLevel {
     if available_fraction < 0.04 {
@@ -60,6 +65,22 @@ mod win {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     const GB: f64 = 1_073_741_824.0;
+
+    /// すべてのページファイルで使っている量（GB）
+    fn page_file_in_use() -> Option<f64> {
+        use windows::Win32::System::ProcessStatus::{EnumPageFilesW, ENUM_PAGE_FILE_INFORMATION};
+        use windows::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+        unsafe extern "system" fn add(ctx: *mut core::ffi::c_void, info: *mut ENUM_PAGE_FILE_INFORMATION, _name: PCWSTR) -> windows::core::BOOL {
+            let total = &mut *(ctx as *mut usize);
+            *total += (*info).TotalInUse;
+            windows::core::BOOL(1)
+        }
+        let mut pages: usize = 0;
+        unsafe { EnumPageFilesW(Some(add), &mut pages as *mut usize as *mut _) }.ok()?;
+        let mut si = SYSTEM_INFO::default();
+        unsafe { GetSystemInfo(&mut si) };
+        Some(pages as f64 * si.dwPageSize as f64 / GB)
+    }
 
     struct Pdh {
         query: PDH_HQUERY,
@@ -173,6 +194,8 @@ mod win {
             let mut r = Reading::default();
             let elapsed = g.last.elapsed().as_secs_f64();
             g.last = Instant::now();
+            let mut paged_out: Option<f64> = None;
+            let mut tight = false;
 
             if let Some(pdh) = &g.pdh {
                 unsafe {
@@ -188,11 +211,7 @@ mod win {
                 let passive = pdh.passive.map(|c| pdh.values(c)).and_then(|v| v.into_iter().filter(|x| *x > 0.0).reduce(f64::min));
                 r.thermal = thermal_from_passive(passive);
                 if let Some(c) = pdh.pages_out {
-                    if let Some(rate) = pdh.value(c) {
-                        let gb = rate * elapsed * pdh.page_bytes / GB;
-                        g.swapped_out += gb.max(0.0);
-                    }
-                    r.swapped_out_gb = Some(g.swapped_out);
+                    paged_out = Some(pdh.value(c).map(|rate| (rate * elapsed * pdh.page_bytes / GB).max(0.0)).unwrap_or(0.0));
                 }
             }
 
@@ -207,13 +226,21 @@ mod win {
                         unsafe { QueryMemoryResourceNotification(h, &mut state) }.is_ok() && state.as_bool()
                     })
                     .unwrap_or(false);
-                r.memory = memory_level(low, if total > 0.0 { avail / total } else { 1.0 });
-                // ページファイルの使用量 = 確約の合計 - 物理メモリの使用量
-                let commit = (m.ullTotalPageFile - m.ullAvailPageFile) as f64;
-                let used_phys = total - avail;
-                let swap = ((commit - used_phys) / GB).max(0.0);
+                let fraction = if total > 0.0 { avail / total } else { 1.0 };
+                r.memory = memory_level(low, fraction);
+                tight = memory_is_tight(low, fraction);
+            }
+            // ページファイルに実際に書き出している量（GPU などが確約だけしたメモリは数えない）
+            if let Some(swap) = page_file_in_use() {
                 let base = *g.base_swap.get_or_insert(swap);
                 r.swap_gb = Some((swap - base).max(0.0));
+            }
+            // 空きが十分あるときの書き出しは、Windows がふだんから行う。メモリが窮屈なときだけ数える
+            if let Some(out) = paged_out {
+                if tight {
+                    g.swapped_out += out;
+                }
+                r.swapped_out_gb = Some(g.swapped_out);
             }
 
             let mut ps = SYSTEM_POWER_STATUS::default();
@@ -251,6 +278,7 @@ mod win {
             let r = s.read();
             eprintln!("{r:?}");
             assert!(r.available_gb.unwrap() > 0.0);
+            assert!(r.swap_gb.is_some(), "page file use should be readable");
             assert!(s.total_gb() > 1.0);
         }
     }
@@ -269,5 +297,9 @@ mod tests {
         assert_eq!(memory_level(false, 0.5), MemoryLevel::Normal);
         assert_eq!(memory_level(true, 0.5), MemoryLevel::Warning);
         assert_eq!(memory_level(false, 0.02), MemoryLevel::Critical);
+        // 空きが多いときのページの書き出しは、スワップと数えない
+        assert!(!memory_is_tight(false, 0.6));
+        assert!(memory_is_tight(false, 0.15));
+        assert!(memory_is_tight(true, 0.6));
     }
 }

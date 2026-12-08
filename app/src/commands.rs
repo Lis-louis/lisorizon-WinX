@@ -1,0 +1,255 @@
+//! 画面（Web）から呼ぶ命令
+
+use crate::state::{self, App};
+use lisorizon_core::access::APIKey;
+use lisorizon_core::agent::ApprovalDecision;
+use lisorizon_core::config::{paths, AppConfig};
+use lisorizon_core::conversation::{Conversation, ConversationMode};
+use lisorizon_core::scheduling::Priority;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::State;
+use uuid::Uuid;
+
+type S<'a> = State<'a, Arc<App>>;
+
+#[tauri::command]
+pub fn snapshot(app: S) -> Value {
+    app.snapshot()
+}
+#[tauri::command]
+pub fn current(app: S) -> Conversation {
+    app.current()
+}
+#[tauri::command]
+pub fn set_config(app: S, config: AppConfig) {
+    app.inner().set_config(config);
+}
+#[tauri::command]
+pub fn reset_section(app: S, section: String) {
+    let mut c = app.ui.lock().config.clone();
+    c.reset(&section);
+    app.inner().set_config(c);
+}
+#[tauri::command]
+pub fn set_settings_tab(app: S, tab: String) {
+    app.ui.lock().settings_tab = tab;
+}
+#[tauri::command]
+pub fn dismiss_error(app: S) {
+    app.ui.lock().error = None;
+    app.emit_state();
+}
+
+// 会話
+
+#[tauri::command]
+pub fn new_conversation(app: S, work: bool, workspace: Option<String>) {
+    app.new_conversation(if work { ConversationMode::Work } else { ConversationMode::Chat }, workspace);
+}
+#[tauri::command]
+pub fn open_conversation(app: S, id: Uuid) {
+    app.open(id);
+}
+#[tauri::command]
+pub fn delete_conversation(app: S, id: Uuid) {
+    app.delete(id);
+}
+#[tauri::command]
+pub fn rename_conversation(app: S, id: Uuid, title: String) {
+    app.rename(id, &title);
+}
+#[tauri::command]
+pub fn search(app: S, query: String) {
+    app.set_query(&query);
+}
+#[tauri::command]
+pub fn send(app: S, text: String) {
+    app.inner().send(&text);
+}
+#[tauri::command]
+pub fn stop(app: S) {
+    app.stop();
+}
+#[tauri::command]
+pub fn answer(app: S, decision: ApprovalDecision) {
+    app.answer(decision);
+}
+#[tauri::command]
+pub fn attach(app: S, paths: Vec<String>) {
+    app.attach(paths);
+}
+#[tauri::command]
+pub fn remove_attachment(app: S, id: Uuid) {
+    app.remove_attachment(id);
+}
+#[tauri::command]
+pub fn set_workspace(app: S, path: String) {
+    app.set_workspace(path);
+}
+#[tauri::command]
+pub fn set_conversation_options(app: S, tools: Option<bool>, approval: Option<String>) {
+    app.set_conversation_options(tools, approval);
+}
+#[tauri::command]
+pub fn review(app: S) {
+    app.inner().review();
+}
+#[tauri::command]
+pub fn compact(app: S) {
+    app.inner().compact_now();
+}
+
+// モデル
+
+#[tauri::command]
+pub fn refresh_models(app: S) {
+    app.refresh();
+    app.emit_state();
+}
+#[tauri::command]
+pub fn set_chat_model(app: S, name: String) {
+    app.inner().set_chat_model(&name);
+}
+#[tauri::command]
+pub async fn load_model(app: S<'_>, name: String) -> Result<(), ()> {
+    app.inner().load(&name).await;
+    Ok(())
+}
+#[tauri::command]
+pub async fn unload_model(app: S<'_>, name: String) -> Result<(), ()> {
+    app.inner().unload(&name).await;
+    Ok(())
+}
+#[tauri::command]
+pub async fn unload_all(app: S<'_>) -> Result<(), ()> {
+    app.inner().unload_all().await;
+    Ok(())
+}
+#[tauri::command]
+pub fn set_vision(app: S, name: String, mode: String) {
+    app.inner().set_vision(&name, &mode);
+}
+#[tauri::command]
+pub fn start_download(app: S, repo: String) {
+    if let Err(e) = app.inner().pull(&repo) {
+        app.ui.lock().error = Some(e.message);
+        app.emit_state();
+    }
+}
+#[tauri::command]
+pub fn cancel_download(app: S) {
+    app.downloader.cancel();
+}
+
+// 覚えておくこと
+
+#[tauri::command]
+pub fn forget(app: S, id: Uuid) {
+    app.forget(id);
+}
+#[tauri::command]
+pub fn forget_all(app: S) {
+    app.forget_all();
+}
+#[tauri::command]
+pub fn reload_memory(app: S) {
+    app.reload_memory();
+}
+
+// API
+
+#[tauri::command]
+pub async fn toggle_server(app: S<'_>, on: bool) -> Result<(), ()> {
+    app.inner().toggle_server(on, true).await;
+    Ok(())
+}
+#[tauri::command]
+pub fn add_key(app: S, name: String, priority: Priority, can_manage: bool) {
+    app.inner().add_key(&name, priority, can_manage);
+}
+#[tauri::command]
+pub fn remove_key(app: S, id: Uuid) {
+    app.inner().remove_key(id);
+}
+#[tauri::command]
+pub fn update_key(app: S, id: Uuid, priority: Priority, can_manage: bool, auto_load: Option<bool>, models: Option<Vec<String>>, max_tokens: Option<u32>) {
+    let k = app.ui.lock().keys.iter().find(|k| k.id == id).cloned();
+    if let Some(k) = k {
+        app.inner().update_key(APIKey { priority, can_manage, auto_load, models, max_tokens, ..k });
+    }
+}
+#[tauri::command]
+pub fn clear_new_key(app: S) {
+    app.ui.lock().new_key = None;
+    app.emit_state();
+}
+
+// そのほか
+
+#[tauri::command]
+pub async fn check_updates(app: S<'_>) -> Result<(), ()> {
+    app.inner().check_for_updates(true).await;
+    Ok(())
+}
+/// 返事の中の住所を開く（https だけ）
+#[tauri::command]
+pub fn open_link(url: String) {
+    state::open_url(&url);
+}
+#[tauri::command]
+pub fn open_release(app: S) {
+    app.open_release();
+}
+#[tauri::command]
+pub fn set_open_at_login(app: S, on: bool) {
+    app.set_open_at_login(on);
+}
+#[tauri::command]
+pub fn reveal(what: String) {
+    let p = match what.as_str() {
+        "config" => paths::config(),
+        "conversations" => paths::conversations(),
+        _ => return,
+    };
+    state::reveal(&p);
+}
+#[tauri::command]
+pub fn reveal_models(app: S) {
+    state::reveal(&app.folder());
+}
+#[tauri::command]
+pub fn copy_text(text: String) {
+    let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));
+}
+/// ライセンスの文（アプリに同梱したもの）
+#[tauri::command]
+pub fn license(handle: tauri::AppHandle, page: String) -> String {
+    use tauri::Manager;
+    let name = match page.as_str() {
+        "brand" => "BRAND_GUIDELINES.md",
+        "parts" => "THIRD_PARTY_LICENSES.txt",
+        _ => "LICENSE.txt",
+    };
+    let mut places: Vec<PathBuf> = vec![];
+    if let Ok(r) = handle.path().resource_dir() {
+        places.push(r.join(name));
+    }
+    // 開発中のビルドは、リポジトリの中の文を読む
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    places.push(root.join(if name == "LICENSE.txt" { "LICENSE" } else { name }));
+    places.iter().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_else(|| lisorizon_core::lang::say("ライセンス文が見つかりません。", "License text not found."))
+}
+#[tauri::command]
+pub fn cli_installed() -> Option<String> {
+    crate::cli_install::installed()
+}
+#[tauri::command]
+pub fn cli_install(install: bool) -> String {
+    if install { crate::cli_install::install() } else { crate::cli_install::uninstall() }
+}
+#[tauri::command]
+pub fn quit(handle: tauri::AppHandle) {
+    crate::quit(&handle);
+}
