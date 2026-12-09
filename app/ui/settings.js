@@ -59,7 +59,7 @@ function openModels() {
     if (!S.models.length) rows.push(h('div.line', h('div.secondary', L('モデルがありません。下でダウンロードするか、フォルダを選んでください。', 'No models yet. Download one below or choose a folder.'))));
     for (const m of S.models) rows.push(modelRow(m));
     const dl = S.download
-      ? h('div.line', h('div.lbl', h('div', { style: { fontSize: '13px', marginBottom: '4px' } }, S.download.model), h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, h('div.progress', h('div', { style: { width: S.download.progress * 100 + '%' } })), h('span.digits.secondary', Math.round(S.download.progress * 100) + '%'))),
+      ? h('div.line', h('div.lbl', h('div', { style: { fontSize: '13px', marginBottom: '4px' } }, S.download.model), h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, h('div.progress', h('div', { 'data-dl': 'bar', style: { width: S.download.progress * 100 + '%' } })), h('span.digits.secondary', { 'data-dl': 'pct' }, Math.round(S.download.progress * 100) + '%'))),
           h('button.btn', { onclick: () => invoke('cancel_download') }, L('中止', 'Cancel')))
       : (() => {
           const field = h('input', { type: 'text', value: repo, placeholder: 'ggml-org/gemma-4-E2B-it-GGUF', spellcheck: false, style: { flex: 1 }, 'data-keep': 'repo' });
@@ -112,10 +112,18 @@ function openModels() {
   );
   let key = '';
   sheetRender = () => {
-    const k = JSON.stringify([S.models, S.loaded, S.loadingName, S.download, S.config.models, S.folder, S.recommend]);
+    // 進み具合だけが変わったときは、全体を描き直さずにバーと % だけを動かす
+    // （描き直すと、選択肢やボタンが作り直されてカーソルが合わなくなる）
+    const dl = S.download && { ...S.download, progress: undefined };
+    const k = JSON.stringify([S.models, S.loaded, S.loadingName, dl, S.config.models, S.folder, S.recommend]);
     if (k !== key) {
       key = k;
       draw();
+    } else if (S.download) {
+      const bar = body.querySelector('[data-dl="bar"]');
+      const pctEl = body.querySelector('[data-dl="pct"]');
+      if (bar) bar.style.width = S.download.progress * 100 + '%';
+      if (pctEl) pctEl.textContent = Math.round(S.download.progress * 100) + '%';
     }
   };
   const close = sheet(box, { onClose: () => (sheetRender = null) });
