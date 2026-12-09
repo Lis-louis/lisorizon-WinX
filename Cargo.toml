@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/engine", "app", "cli"]
-default-members = ["crates/core", "crates/engine", "app", "cli"]
+members = ["crates/core", "crates/engine", "crates/procs", "app", "cli"]
+default-members = ["crates/core", "crates/engine", "crates/procs", "app", "cli"]
 
 [workspace.package]
 version = "0.1.6"
@@ -12,6 +12,7 @@ repository = "https://github.com/Lis-louis/lisorizon-WinX"
 [workspace.dependencies]
 lisorizon-core = { path = "crates/core" }
 lisorizon-engine = { path = "crates/engine" }
+lisorizon-procs = { path = "crates/procs" }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
@@ -41,6 +42,8 @@ windows = { version = "0.61", features = [
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",

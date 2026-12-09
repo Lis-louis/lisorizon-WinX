@@ -206,6 +206,7 @@ const TABS = [
   ['general', 'gear', () => L('一般', 'General')],
   ['protection', 'shield', () => L('保護', 'Protection')],
   ['models', 'cube', () => L('モデル', 'Models')],
+  ['memory', 'box', () => L('メモリ', 'Memory')],
   ['chat', 'chats', () => L('会話', 'Chat')],
   ['agent', 'wrench', () => L('エージェント', 'Agent')],
   ['web', 'globe', () => 'Web'],
@@ -215,6 +216,7 @@ const TABS = [
 
 function openSettings() {
   let tab = S.settingsTab || 'general';
+  if (tab === 'memory') invoke('memory_refresh');
   const tabs = h('div.tabs');
   const body = h('div.form');
   const cliState = { installed: undefined, message: null };
@@ -223,6 +225,7 @@ function openSettings() {
     tabs.replaceChildren(...TABS.map(([id, ic, title]) => h('button' + (id === tab ? '.on' : ''), { onclick: () => {
       tab = id;
       invoke('set_settings_tab', { tab: id });
+      if (id === 'memory') invoke('memory_refresh');
       key = '';
       body.scrollTop = 0;
       sheetRender();
@@ -240,7 +243,7 @@ function openSettings() {
   sheetRender = () => {
     // 打っている途中の入力は描き直さない
     if (box.contains(document.activeElement) && document.activeElement.matches('input[type=text], input[type=password], input[type=number], textarea')) return;
-    const k = JSON.stringify([tab, S.config, S.keys, S.memoryItems, S.mcpProblems, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
+    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
     if (k !== key) {
       key = k;
       draw();
@@ -251,6 +254,50 @@ function openSettings() {
 }
 
 const PANES = {
+  memory() {
+    const m = S.config.memory;
+    const r = S.reclaim || { candidates: [], log: [] };
+    const mins = [5, 10, 15, 30, 60, 120, 240];
+    if (!mins.includes(m.idleMinutes)) mins.push(m.idleMinutes);
+    const kind = (c) => c.kind === 'registered' ? L('閉じてよい一覧', 'Allowed list')
+      : c.kind === 'idleApp' ? L(`しばらく使っていないアプリ（${c.idleMinutes} 分）`, `Unused app (${c.idleMinutes} min)`)
+      : L('アプリ（画面から閉じるときだけ）', 'App (closed only by hand)');
+    const free = S.reading.availableGB;
+    const rows = r.candidates.length ? r.candidates.map((c) => line(
+      h('div', h('div', c.name), h('div.caption', kind(c))),
+      h('span.val.digits', c.gb.toFixed(1) + ' GB'),
+      c.kind !== 'registered' ? h('button.btn', { title: L('閉じてよい一覧に入れる', 'Add to the allowed list'), onclick: () => invoke('memory_allow', { pid: c.pid }) }, L('一覧に入れる', 'Allow')) : null,
+      h('button.btn', { title: L('閉じない一覧に入れる', 'Add to the never-close list'), onclick: () => invoke('memory_never', { pid: c.pid }) }, L('守る', 'Keep')),
+      h('button.btn', { onclick: () => invoke('memory_close', { pid: c.pid }) }, L('閉じる', 'Close')),
+    )) : [note(L('閉じられるものはありません。', 'Nothing can be closed.'))];
+    const ruleText = (x) => [x.appId, x.process, x.arguments, x.pidFile].filter((v) => v).join(' · ');
+    return [
+      section(L('自動で空ける', 'Free memory automatically'), [
+        line(L('モデルを読み込むメモリが足りないとき、閉じてよい一覧のものを閉じる', 'When a model needs more memory, close the items you allowed'), toggle(m.autoReclaim, (v) => setConfig((c) => (c.memory.autoReclaim = v)))),
+        line(L('しばらく使っていないアプリにも、終了を頼む', 'Also ask apps you have not used for a while to quit'), toggle(m.quitIdleApps, (v) => setConfig((c) => (c.memory.quitIdleApps = v)), !m.autoReclaim)),
+        line(L('使っていないとみなす', 'Unused after'), select(m.idleMinutes, mins.map((n) => [n, L(`${n} 分`, `${n} min`)]), (v) => setConfig((c) => (c.memory.idleMinutes = +v)), !m.quitIdleApps)),
+        note(L('Windows のもの・いま前に出ているアプリ・ほかの利用者やサービスのもの・lisorizon 自身・閉じない一覧のものは、閉じません。アプリには窓を閉じるよう頼みます（保存していない書類があれば、アプリがたずねます）。閉じたときは通知でお知らせします。',
+          'lisorizon never closes Windows components, the app in front, other users\' or service processes, itself, or anything on the never-close list. Apps are asked to close their windows (they ask about unsaved documents). You get a notification when something is closed.')),
+      ]),
+      section(L('いま閉じられるもの', 'Can be closed now'), [
+        line(L('空いているメモリ', 'Free memory'), h('span.val.digits', free != null ? free.toFixed(1) + ' GB' : '–')),
+        ...rows,
+        line('', h('button.btn', { disabled: !r.candidates.some((c) => c.kind === 'registered'), onclick: () => invoke('memory_close_registered') }, L('登録したものを閉じる', 'Close allowed items')),
+          h('button.btn', { onclick: () => invoke('memory_refresh') }, L('更新', 'Refresh'))),
+      ]),
+      section(L('閉じてよい一覧', 'Allowed to close'), [
+        ...(m.registered.length ? m.registered.map((x, i) => line(h('div', h('div', x.name), h('div.caption.mono', ruleText(x))),
+          h('button.btn', { onclick: () => setConfig((c) => c.memory.registered.splice(i, 1)) }, L('外す', 'Remove'))))
+          : [note(L('まだありません。上の一覧の「一覧に入れる」で足せます。', 'Nothing yet. Use Allow in the list above.'))]),
+        note(L('ここにあるものは、自動でも、つないだアプリの API の頼み（POST /api/v1/memory/reclaim）でも閉じます。窓を閉じるよう頼み、止まらなければ強制終了します。API からは、ここにないものは閉じられません。Windows では起動のときの引数では見分けられないので、場所か pid ファイルで登録してください。',
+          'Items here are closed automatically and on API requests (POST /api/v1/memory/reclaim). They are asked to close and force-quit if they do not stop. The API cannot close anything that is not on this list. On Windows, items cannot be matched by their command-line arguments; use the path or a pid file.')),
+      ]),
+      section(L('閉じない一覧', 'Never close'), m.protected.map((p, i) => line(h('span.mono', p),
+        h('button.btn', { onclick: () => setConfig((c) => c.memory.protected.splice(i, 1)) }, L('外す', 'Remove'))))),
+      r.log.length ? section(L('記録', 'Recent'), r.log.map((x) => h('div.line', h('div.caption', x)))) : null,
+    ].filter((x) => x);
+  },
+
   general() {
     const g = S.config.general;
     return [

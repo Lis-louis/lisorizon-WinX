@@ -1,0 +1,11 @@
+[package]
+name = "lisorizon-procs"
+description = "動いているプログラムの一覧・メモリ・閉じ方（Windows。メモリを空けるときに使う）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

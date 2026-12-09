@@ -16,6 +16,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 lisorizon-core.workspace = true
 lisorizon-engine.workspace = true
+lisorizon-procs.workspace = true
+futures.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

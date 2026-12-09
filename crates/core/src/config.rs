@@ -270,6 +270,8 @@ pub struct AppConfig {
     pub web: Web,
     pub api: Api,
     pub cli: Cli,
+    /// モデルを読み込むメモリが足りないとき、使っていないプログラムを閉じて空ける
+    pub memory: crate::memory_reclaim::Settings,
     /// 名前で切り替える設定のまとまり（CLI の --profile）
     pub profiles: BTreeMap<String, Profile>,
 }
@@ -285,7 +287,7 @@ where
 }
 
 impl AppConfig {
-    pub const SECTIONS: [&'static str; 8] = ["general", "protection", "models", "chat", "agent", "web", "api", "cli"];
+    pub const SECTIONS: [&'static str; 9] = ["general", "protection", "models", "chat", "agent", "web", "api", "cli", "memory"];
 
     /// 安全な範囲に直した値
     pub fn normalized(&self) -> AppConfig {
@@ -300,6 +302,7 @@ impl AppConfig {
         if !(1024..=65535).contains(&self.api.port) {
             c.api.port = 8081;
         }
+        c.memory = self.memory.normalized();
         c
     }
 
@@ -335,6 +338,11 @@ impl AppConfig {
             }
             "api" => self.api = d.api,
             "cli" => self.cli = d.cli,
+            "memory" => {
+                let registered = std::mem::take(&mut self.memory.registered);
+                self.memory = d.memory;
+                self.memory.registered = registered;
+            }
             _ => {}
         }
     }

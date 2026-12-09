@@ -11,6 +11,7 @@ pub mod gguf;
 pub mod governor;
 pub mod lang;
 pub mod memory_guard;
+pub mod memory_reclaim;
 pub mod openai;
 pub mod protection;
 pub mod recommend;

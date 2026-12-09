@@ -37,6 +37,8 @@ pub struct Policy {
     pub available: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
     /// 空きが足りないときの知らせ（要る GB・空いている GB）
     pub low_memory: Arc<dyn Fn(f64, f64) -> String + Send + Sync>,
+    /// 空きが足りないとき、使っていないプログラムを閉じて空ける（足りない GB → 空いた GB。何もしなければ 0）
+    pub reclaim: Arc<dyn Fn(f64) -> futures::future::BoxFuture<'static, f64> + Send + Sync>,
     /// これ以上（GB）を使う大きいモデルは、ほかのモデルと並べない
     pub large_gb: f64,
     pub context_mode: ContextMode,
@@ -55,6 +57,7 @@ impl Default for Policy {
             blocker: Arc::new(|| None),
             available: Arc::new(|| None),
             low_memory: Arc::new(|need, free| format!("not enough free memory: the model needs about {need:.0} GB, but {free:.0} GB is free")),
+            reclaim: Arc::new(|_| Box::pin(async { 0.0 })),
             large_gb: f64::INFINITY,
             context_mode: ContextMode::Auto,
             context_tokens: 16_384,
@@ -319,9 +322,17 @@ impl ModelPool {
                         return Err(APIError::new(503, why).with_code(APIError::MEMORY_LOW).retry(60));
                     }
                     let need = sched::cost(info.gb) + sched::RESERVE_GB;
-                    if let Some(free) = (p.available)() {
+                    if let Some(mut free) = (p.available)() {
                         if need > free + freed {
-                            return Err(APIError::new(503, (p.low_memory)(need, free + freed)).with_code(APIError::MEMORY_LOW).retry(60));
+                            // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む
+                            if (p.reclaim)(need - free - freed).await > 0.0 {
+                                if let Some(after) = (p.available)() {
+                                    free = after;
+                                }
+                            }
+                            if need > free + freed {
+                                return Err(APIError::new(503, (p.low_memory)(need, free + freed)).with_code(APIError::MEMORY_LOW).retry(60));
+                            }
                         }
                     }
                     let cancel = Arc::new(AtomicBool::new(false));
