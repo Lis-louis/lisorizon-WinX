@@ -179,6 +179,17 @@ lisorizon help                         # everything
 - If page-file or memory trouble lasts 30 seconds, all models are unloaded
 - Doesn't load a model when other apps leave too little free memory (less than the model plus 2 GB), even within the percentage limit
 
+### Freeing memory
+
+When a model needs more memory than is free, lisorizon closes unused programs first and then loads it (Settings › Memory).
+
+- **Allowed to close**: items on this list are closed automatically and on API requests (asked to close their windows, then force-quit if they do not stop). They are matched by executable path or a pid file
+- **Unused apps**: only if you turn it on, apps you have not used for a while are asked to close their windows (they ask about unsaved documents)
+- **Other apps**: only when you press Close in the list in Settings
+- **Never closed**: Windows components (the Windows folder and Store apps), the app in front, other users' or service processes, lisorizon itself, and the never-close list (terminal and editor apps are on it from the start)
+
+You get a notification when something is closed. No administrator rights are used.
+
 ## API
 
 Turn on "Allow other apps" to use it at this address. It stays on the next time you open the app.
@@ -195,6 +206,8 @@ http://127.0.0.1:8081/v1
 | `POST /api/v1/models/load` | Load a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unload a model (all of them without `model`) |
 | `POST /api/v1/models/pull` | Download from Hugging Face (`{"model": "author/name[:QUANT]"}`; progress in status `download`) |
+| `GET /api/v1/memory` | Free memory, and the running items on the "allowed to close" list |
+| `POST /api/v1/memory/reclaim` | Closes items on the "allowed to close" list to free memory (`{"need_gb": 2}` closes only what is needed; leave it out to close them all). Never closes other apps |
 
 ```powershell
 curl.exe http://127.0.0.1:8081/v1/chat/completions `
@@ -281,6 +294,7 @@ Build output goes to `C:/lzw` (to stay under Windows' path-length limit).
 ```
 crates/core/     protection rules, settings, conversations, agent, tools, sandbox, API parsing, tests
 crates/engine/   runs AI with llama.cpp, sensors, the OpenAI-compatible API server
+crates/procs/    lists running programs, their memory, and closes them (for freeing memory)
 app/             the app (Tauri); the UI is in app/ui
 cli/             the CLI (the lisorizon command)
 scripts/         build and packaging tools

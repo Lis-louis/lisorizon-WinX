@@ -36,6 +36,10 @@ pub struct ServerContext {
     pub pull: Arc<dyn Fn(String) -> Result<(), APIError> + Send + Sync>,
     /// 取得の様子（無ければ null）
     pub download: Arc<dyn Fn() -> Value + Send + Sync>,
+    /// メモリの空きと、閉じてよい一覧に登録したもの（GET /api/v1/memory）
+    pub memory: Arc<dyn Fn() -> futures::future::BoxFuture<'static, Value> + Send + Sync>,
+    /// 登録したものを閉じてメモリを空ける（要る GB。None なら登録したものを全部）
+    pub reclaim: Arc<dyn Fn(Option<f64>) -> futures::future::BoxFuture<'static, Value> + Send + Sync>,
 }
 
 struct Shared {
@@ -226,6 +230,15 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
                 None => pool.unload_all().await,
             }
             Ok(json_response(status(s).await))
+        }
+        ("GET", "/api/v1/memory") => Ok(json_response((s.ctx.memory)().await)),
+        ("POST", "/api/v1/memory/reclaim") => {
+            // 閉じてよい一覧に登録したものだけ閉じる（つないだアプリが、ほかのアプリを閉じられないように）
+            if !caller.can_manage {
+                return Err(APIError::new(403, "this API key cannot free memory"));
+            }
+            let need = access::reclaim_need(&body)?;
+            Ok(json_response((s.ctx.reclaim)(need).await))
         }
         _ => Err(APIError::new(404, "not found")),
     }

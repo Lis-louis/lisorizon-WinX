@@ -258,3 +258,28 @@ pub fn cli_install(install: bool) -> String {
 pub fn quit(handle: tauri::AppHandle) {
     crate::quit(&handle);
 }
+
+// MARK: メモリを空ける
+
+#[tauri::command]
+pub fn memory_refresh(app: S) {
+    app.inner().refresh_reclaim();
+}
+#[tauri::command]
+pub fn memory_close(app: S, pid: u32) {
+    app.inner().close_by_hand(pid);
+}
+#[tauri::command]
+pub fn memory_allow(app: S, pid: u32) {
+    app.inner().allow_closing(pid);
+}
+#[tauri::command]
+pub fn memory_never(app: S, pid: u32) {
+    app.inner().never_close(pid);
+}
+#[tauri::command]
+pub async fn memory_close_registered(app: S<'_>) -> Result<(), ()> {
+    let app = app.inner().clone();
+    app.reclaim_memory(None, true, &lisorizon_core::lang::say("画面から", "by hand")).await;
+    Ok(())
+}

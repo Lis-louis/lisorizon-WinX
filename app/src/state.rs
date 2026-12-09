@@ -11,6 +11,7 @@ use lisorizon_core::error::APIError;
 use lisorizon_core::governor::{uptime, Governor, GovernorPacer, Pacer};
 use lisorizon_core::lang::say;
 use lisorizon_core::memory_guard::{GuardAction, GuardModel, GuardReason, MemoryGuard};
+use lisorizon_core::memory_reclaim;
 use lisorizon_core::protection::{Decision, HaltReason, Reading};
 use lisorizon_core::scheduling::{self as sched, Priority};
 use lisorizon_core::tools::{self, mcp::MCPHub};
@@ -107,6 +108,15 @@ pub struct Ui {
     guard: MemoryGuard,
     closing: bool,
     switching: bool,
+    // メモリを空ける（state/reclaim.rs）
+    /// 画面に出す、いま閉じられるもの
+    reclaim_candidates: Vec<memory_reclaim::Candidate>,
+    /// 閉じたものの記録（新しい順）
+    reclaim_log: Vec<String>,
+    /// アプリが最後に前に出た時刻
+    app_active_at: HashMap<u32, Instant>,
+    /// 閉じるよう頼んだ時刻（閉じなかったものに、すぐ頼み直さない）
+    reclaim_asked: HashMap<u32, Instant>,
 }
 
 /// 会話の変わり目を画面に送る
@@ -141,7 +151,11 @@ pub struct App {
     /// llama.cpp が使える GPU（おすすめのモデルを選ぶため）。起動のあと、別のスレッドで調べる（None はまだ）
     gpus: Mutex<Option<Vec<lisorizon_core::recommend::Gpu>>>,
     config_stamp: Mutex<Option<std::time::SystemTime>>,
+    /// 自分を指す弱い参照（モデルの読み込みの決まりから、メモリを空けるときに使う）
+    me: Mutex<std::sync::Weak<App>>,
 }
+
+mod reclaim;
 
 fn total_gb() -> f64 {
     SensorReader::new().total_gb()
@@ -192,6 +206,10 @@ impl App {
             swap_halt_since: None,
             closing: false,
             switching: false,
+            reclaim_candidates: vec![],
+            reclaim_log: vec![],
+            app_active_at: HashMap::new(),
+            reclaim_asked: HashMap::new(),
         };
         let app = Arc::new(App {
             handle,
@@ -214,7 +232,9 @@ impl App {
             total_gb: total_gb(),
             gpus: Mutex::new(None),
             config_stamp: Mutex::new(None),
+            me: Mutex::new(std::sync::Weak::new()),
         });
+        *app.me.lock() = Arc::downgrade(&app);
         app.share();
         app.apply_policy();
         // GPU を調べるには llama.cpp と Vulkan を始める必要があり、時間がかかったり、ドライバーによっては失敗したりする。
@@ -362,6 +382,18 @@ impl App {
                     &format!("Not enough free memory, so the model was not loaded (needs about {need:.0} GB, {free:.0} GB free). Close other apps and try again."),
                 )
             }),
+            reclaim: {
+                let me = self.me.lock().clone();
+                Arc::new(move |short| {
+                    let me = me.clone();
+                    Box::pin(async move {
+                        match me.upgrade() {
+                            Some(app) => app.auto_reclaim(short).await,
+                            None => 0.0,
+                        }
+                    })
+                })
+            },
             large_gb: self.total_gb * LARGE_SHARE,
             context_mode: c.chat.context_mode,
             context_tokens: c.chat.context_tokens as u32,
@@ -388,6 +420,10 @@ impl App {
             ui.reading = reading.clone();
             ui.loaded = loaded.clone();
             ui.waiting = waiting;
+            // 使っていないアプリを見分けるため、前に出ているアプリの時刻を覚える
+            if let Some(pid) = lisorizon_procs::foreground_pid() {
+                ui.app_active_at.insert(pid, Instant::now());
+            }
             let ready: Vec<String> = loaded.iter().filter(|m| !m.loading).map(|m| m.name.clone()).collect();
             // しばらく使わずに降ろしたモデルは、選んだままにする。フォルダから消えたときだけ外す
             if let Some(c) = ui.chat_model.clone() {
@@ -1270,6 +1306,20 @@ impl App {
                     let v = downloader.state.lock().as_ref().map(|s| s.json());
                     v.unwrap_or_else(|| shared2.lock().download.clone())
                 }),
+                memory: {
+                    let app = self.clone();
+                    Arc::new(move || {
+                        let app = app.clone();
+                        Box::pin(async move { app.memory_json() })
+                    })
+                },
+                reclaim: {
+                    let app = self.clone();
+                    Arc::new(move |need| {
+                        let app = app.clone();
+                        Box::pin(async move { app.api_reclaim(need).await })
+                    })
+                },
             };
             match APIServer::start(port, ctx).await {
                 Ok(s) => {
@@ -1429,6 +1479,10 @@ impl App {
                 "speed": ui.speed,
                 "error": ui.error,
                 "decision": {"duty": d.duty, "halted": d.is_halted(), "reasons": d.reasons},
+                "reclaim": {
+                    "candidates": ui.reclaim_candidates.iter().map(reclaim::candidate_json).collect::<Vec<_>>(),
+                    "log": ui.reclaim_log.iter().take(10).collect::<Vec<_>>(),
+                },
                 "reading": {"chipC": ui.reading.chip_c, "swapGB": ui.reading.swap_gb, "availableGB": ui.reading.available_gb, "onBattery": ui.reading.on_battery, "battery": ui.reading.battery_percent},
                 "protection": ui.config.protection.level.settings(),
                 "port": self.port_override.unwrap_or_else(|| ui.config.port()),

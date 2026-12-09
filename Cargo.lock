@@ -2434,8 +2434,10 @@ dependencies = [
  "arboard",
  "async-trait",
  "chrono",
+ "futures",
  "lisorizon-core",
  "lisorizon-engine",
+ "lisorizon-procs",
  "parking_lot",
  "serde",
  "serde_json",
@@ -2504,6 +2506,13 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "windows 0.61.3",
+]
+
+[[package]]
+name = "lisorizon-procs"
+version = "0.1.6"
+dependencies = [
  "windows 0.61.3",
 ]
 

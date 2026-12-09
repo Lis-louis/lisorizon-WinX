@@ -121,6 +121,22 @@ pub fn caller(authorization: Option<&str>, keys: &[APIKey], required: bool) -> R
 }
 
 /// 管理の頼み（読み込む・降ろす）の本文から、モデルの名前を読む
+/// メモリを空ける頼み（POST /api/v1/memory/reclaim）。need_gb を書かなければ、登録したものを全部閉じる
+pub fn reclaim_need(body: &[u8]) -> Result<Option<f64>, APIError> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let v: Value = serde_json::from_slice(body).map_err(|_| APIError::new(400, "body must be a JSON object"))?;
+    let Some(o) = v.as_object() else { return Err(APIError::new(400, "body must be a JSON object")) };
+    match o.get("need_gb") {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => match n.as_f64() {
+            Some(x) if x.is_finite() && x > 0.0 => Ok(Some(x)),
+            _ => Err(APIError::new(400, "need_gb must be a positive number")),
+        },
+    }
+}
+
 pub fn manage_model(body: &[u8]) -> Result<Option<String>, APIError> {
     if body.is_empty() {
         return Ok(None);
@@ -155,6 +171,10 @@ mod tests {
     #[test]
     fn manage_body() {
         assert_eq!(manage_model(b"").unwrap(), None);
+        assert_eq!(reclaim_need(b"").unwrap(), None);
+        assert_eq!(reclaim_need(br#"{"need_gb":2.5}"#).unwrap(), Some(2.5));
+        assert!(reclaim_need(br#"{"need_gb":-1}"#).is_err());
+        assert!(reclaim_need(br#"{"need_gb":"x"}"#).is_err());
         assert_eq!(manage_model(br#"{"model":"m"}"#).unwrap(), Some("m".into()));
         assert!(manage_model(br#"{"model":""}"#).is_err());
         assert!(manage_model(b"[]").is_err());
