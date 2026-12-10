@@ -56,6 +56,8 @@ struct Shared {
 struct Memo {
     last_update_check: i64,
     notified_version: String,
+    /// 定期実行を前に動かした日（id → "YYYY-MM-DD"）
+    schedule_runs: HashMap<String, String>,
 }
 
 impl Memo {
@@ -163,6 +165,7 @@ pub struct App {
 }
 
 mod reclaim;
+mod schedule;
 
 fn total_gb() -> f64 {
     SensorReader::new().total_gb()
@@ -282,6 +285,14 @@ impl App {
             loop {
                 app.tick().await;
                 tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        // 定期実行
+        let app = self.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                app.check_schedules();
             }
         });
     }

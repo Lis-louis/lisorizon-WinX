@@ -218,6 +218,7 @@ const TABS = [
   ['chat', 'chats', () => L('会話', 'Chat')],
   ['agent', 'wrench', () => L('エージェント', 'Agent')],
   ['skills', 'book', () => L('スキル', 'Skills')],
+  ['schedule', 'clock', () => L('定期実行', 'Schedules')],
   ['web', 'globe', () => 'Web'],
   ['api', 'plug', () => 'API'],
   ['cli', 'terminal', () => 'CLI'],
@@ -518,6 +519,26 @@ const PANES = {
     ];
   },
 
+  schedule() {
+    const list = S.config.schedules || [];
+    const dayNames = DAYS();
+    return [
+      section(L('定期実行', 'Schedules'), [
+        ...(list.length ? list.map((s, i) => h('div.line',
+          h('div.lbl', h('div', s.name, h('span.badge', s.time + ' ' + (s.days && s.days.length ? s.days.map((d) => dayNames[d]).join('') : L('毎日', 'every day'))), s.mode === 'work' ? h('span.badge', L('作業', 'Work')) : null),
+            h('div.caption', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, s.prompt)),
+          h('button.btn', { title: L('今すぐ動かして試す', 'Run now to try it'), onclick: () => invoke('run_schedule_now', { id: s.id }) }, L('試す', 'Run now')),
+          toggle(s.enabled, (v) => setConfig((c) => (c.schedules[i].enabled = v))),
+          h('button.link-btn', { title: L('直す', 'Edit'), onclick: () => scheduleDialog(i) }, icon('pencil')),
+          h('button.link-btn', { title: L('消す', 'Delete'), onclick: () => setConfig((c) => c.schedules.splice(i, 1)) }, icon('trash'))))
+          : [h('div.line', h('div.secondary', L('まだありません。', 'None yet.')))]),
+        h('div.line', { style: { justifyContent: 'flex-end' } }, h('button.btn', { onclick: () => scheduleDialog(-1) }, L('足す…', 'Add…'))),
+        note(L('決まった時刻に、新しい会話で AI に頼みます。結果は会話の一覧に残り、通知でも知らせます。アプリが動いているあいだだけ動きます（時刻から 1 時間以内にアプリを開けば、そのときに動きます）。', 'At the set time, the AI gets your request in a new chat. The result is kept in your chats and shown in a notification. Schedules run only while the app is running (if you open it within an hour of the time, it runs then).')),
+        note(L('見ている人がいないので、たずねる必要のある道具（ファイルの書き換えなど）は使いません。「許す範囲」を自動にしたものは使います。モデルは読み込んであるものを使います。', 'Nobody is watching, so tools that need your approval are not used; ones allowed automatically by your approval setting are. A loaded model is used.')),
+      ]),
+    ];
+  },
+
   web() {
     const w = S.config.web;
     return [
@@ -788,6 +809,53 @@ function hookDialog(i) {
       if (!command.value.trim()) return;
       const entry = { event, tools: tools.value.trim(), command: command.value, enabled: old.enabled !== false };
       setConfig((c) => (i >= 0 ? (c.agent.hooks[i] = entry) : c.agent.hooks.push(entry)));
+    } },
+    { label: L('やめる', 'Cancel'), cancel: true },
+  ], box);
+}
+
+const DAYS = () => (LANG === 'ja' ? ['月', '火', '水', '木', '金', '土', '日'] : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']);
+
+/** 定期実行を足す・直す（i が -1 なら足す） */
+function scheduleDialog(i) {
+  const old = i >= 0 ? structuredClone(S.config.schedules[i]) : { id: crypto.randomUUID(), name: '', prompt: '', time: '08:00', days: [], mode: 'chat', workspace: null, project: null, enabled: true };
+  const name = h('input', { type: 'text', value: old.name, placeholder: L('名前（例：朝のニュース）', 'Name (e.g. Morning news)') });
+  const prompt = h('textarea.field', { value: old.prompt, placeholder: L('AI への頼み（例：今日の天気とニュースを Web で調べて 3 行でまとめて）', 'Request (e.g. Look up today’s weather and news and sum them up in 3 lines)'), style: { minHeight: '90px' } });
+  const time = h('input', { type: 'time', value: old.time });
+  const days = new Set(old.days || []);
+  const dayRow = h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } }, DAYS().map((d, n) => {
+    const b = h('button.btn' + (days.has(n) ? '.primary' : ''), { style: { minWidth: '34px', padding: '3px 6px' }, onclick: () => {
+      days.has(n) ? days.delete(n) : days.add(n);
+      b.classList.toggle('primary', days.has(n));
+    } }, d);
+    return b;
+  }));
+  let mode = old.mode || 'chat';
+  let folder = old.workspace || null;
+  const folderLabel = h('span.caption', folder ? tilde(folder) : L('（未選択）', '(none)'));
+  const folderRow = h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, h('button.btn', { onclick: async () => {
+    const f = await chooseFolder(L('作業フォルダを選んでください', 'Choose a work folder'));
+    if (f) { folder = f; folderLabel.textContent = tilde(f); }
+  } }, L('作業フォルダ…', 'Work folder…')), folderLabel);
+  const showFolder = () => (folderRow.style.display = mode === 'work' ? 'flex' : 'none');
+  const modeSel = select(mode, [['chat', L('ふだんの会話', 'Chat')], ['work', L('作業モード', 'Work mode')]], (v) => { mode = v; showFolder(); });
+  showFolder();
+  let project = old.project || '';
+  const projSel = select(project, [['', L('プロジェクトなし', 'No project')], ...(S.config.projects || []).map((p) => [p.id, p.name])], (v) => (project = v));
+  const box = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', width: '440px', textAlign: 'left' } },
+    name, prompt,
+    h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, h('span.caption', L('時刻', 'Time')), time),
+    h('div.caption', L('曜日（選ばなければ毎日）', 'Days (none selected = every day)')), dayRow,
+    h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } }, modeSel, projSel), folderRow);
+  alertBox(i >= 0 ? L('定期実行を直す', 'Edit schedule') : L('定期実行を足す', 'Add schedule'), null, [
+    { label: i >= 0 ? L('保存', 'Save') : L('足す', 'Add'), primary: true, run: () => {
+      if (!name.value.trim() || !prompt.value.trim() || !/^\d{2}:\d{2}$/.test(time.value)) return showError(L('名前・頼み・時刻を入れてください。', 'Enter a name, a request and a time.'));
+      if (mode === 'work' && !folder) return showError(L('作業フォルダを選んでください。', 'Choose a work folder.'));
+      const entry = { ...old, name: name.value.trim(), prompt: prompt.value, time: time.value, days: [...days].sort(), mode, workspace: mode === 'work' ? folder : null, project: project || null };
+      setConfig((c) => {
+        c.schedules = c.schedules || [];
+        i >= 0 ? (c.schedules[i] = entry) : c.schedules.push(entry);
+      });
     } },
     { label: L('やめる', 'Cancel'), cancel: true },
   ], box);

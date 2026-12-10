@@ -144,6 +144,13 @@ pub fn move_to_project(app: S, conversation: Uuid, project: Option<Uuid>) {
     app.move_to_project(conversation, project);
 }
 
+// 定期実行
+
+#[tauri::command]
+pub fn run_schedule_now(app: S, id: Uuid) {
+    app.inner().run_schedule_now(id);
+}
+
 // スキル
 
 #[tauri::command]

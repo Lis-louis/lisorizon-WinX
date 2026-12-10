@@ -293,6 +293,8 @@ pub struct AppConfig {
     pub profiles: BTreeMap<String, Profile>,
     /// プロジェクト（会話のまとまり）
     pub projects: Vec<crate::project::Project>,
+    /// 決まった時刻に AI に頼むこと
+    pub schedules: Vec<crate::schedule::Schedule>,
 }
 
 /// 選べる値の外（approval に "whatever" など）は、読めなくても標準に戻す

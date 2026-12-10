@@ -150,6 +150,7 @@ fn main() {
             commands::save_project,
             commands::delete_project,
             commands::move_to_project,
+            commands::run_schedule_now,
             commands::refresh_skills,
             commands::import_skill,
             commands::create_skill,

@@ -19,6 +19,7 @@ pub mod project;
 pub mod protection;
 pub mod recommend;
 pub mod sandbox;
+pub mod schedule;
 pub mod scheduling;
 pub mod skills;
 pub mod tools;
