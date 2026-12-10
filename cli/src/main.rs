@@ -255,7 +255,8 @@ async fn chat(o: &Options, mode: ConversationMode, existing: Option<Conversation
         send(&mut s, StoredMessage::new("user", o.rest.join(" "))).await;
     }
     loop {
-        term::out(&term::bold(if s.conversation.mode == ConversationMode::Work { "work› " } else { "› " }));
+        term::err(&term::rule());
+        term::out(&format!("{} ", term::accent(if s.conversation.mode == ConversationMode::Work { "work ♪" } else { "♪" })));
         let Some(line) = tokio::task::spawn_blocking(term::read_line).await.ok().flatten() else {
             term::out("\n");
             return Ok(());
@@ -293,13 +294,24 @@ async fn send(s: &mut Session, m: StoredMessage) {
 
 fn banner(s: &Session) {
     let c = &s.conversation;
-    let mut line = format!("lisorizon {} · {}", env!("CARGO_PKG_VERSION"), c.model.clone().unwrap_or_else(|| "?".into()));
+    let ver = env!("CARGO_PKG_VERSION");
+    let title_plain = format!("🔔 lisorizon  りぞりぞん  v{ver}");
+    let title = format!("🔔 {}  {}  {}", term::bold(&term::accent("lisorizon")), term::accent("りぞりぞん"), term::gray(&format!("v{ver}")));
+    let mut rows = vec![(title_plain, title), (String::new(), String::new())];
+    let mut row = |k: String, v: String| {
+        let plain = format!("{k}  {v}");
+        rows.push((plain, format!("{}  {v}", term::gray(&k))));
+    };
+    let mode = if c.mode == ConversationMode::Work { L("作業", "work") } else { L("会話", "chat") };
+    row(L("モデル    ", "model   "), c.model.clone().unwrap_or_else(|| "?".into()));
+    row(L("モード    ", "mode    "), mode);
     if let (ConversationMode::Work, Some(w)) = (c.mode, &c.workspace) {
-        line += &format!(" · {}", tilde(w));
+        row(L("フォルダ  ", "folder  "), tilde(w));
     }
-    line += &format!(" · {}: {}", L("許す範囲", "approval"), c.approval.unwrap_or(s.config.agent.approval).as_str());
-    term::note(&line);
-    term::note(&L("/help で使い方。Ctrl-C で返事を止める。Ctrl-Z と Enter で終わる。", "/help for commands. Ctrl-C stops a reply. Ctrl-Z then Enter quits."));
+    row(L("許す範囲  ", "approval"), c.approval.unwrap_or(s.config.agent.approval).as_str().to_string());
+    term::err(&term::boxed(&rows, term::accent));
+    term::note(&format!("  {}", L("/help で使い方 · / でスキル · Ctrl-C で止める · Ctrl-Z と Enter で終わる", "/help for commands · / for skills · Ctrl-C stops · Ctrl-Z then Enter quits")));
+    term::err("");
 }
 
 /// スラッシュコマンド。終わるなら true

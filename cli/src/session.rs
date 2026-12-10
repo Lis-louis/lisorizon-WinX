@@ -20,6 +20,7 @@ struct Line {
     thinking: bool,
     wrote: bool,
     told_no_tty: bool,
+    spinner: Option<term::Spinner>,
 }
 
 pub struct CLIHost {
@@ -30,14 +31,35 @@ pub struct CLIHost {
     line: Mutex<Line>,
 }
 
+/// 「書く：card.txt」を「書く(card.txt)」にする
+fn tool_title(summary: &str) -> String {
+    match summary.split_once('：').or_else(|| summary.split_once(": ")) {
+        Some((verb, what)) if !what.trim().is_empty() => format!("{}{}", term::bold(verb.trim()), term::gray(&format!("({})", term::fit(what.trim(), 70)))),
+        _ => term::bold(summary),
+    }
+}
+
 impl CLIHost {
     pub fn end_line(&self) {
         let mut l = self.line.lock();
+        l.spinner = None;
         if l.thinking || l.wrote {
             term::out("\n");
             l.thinking = false;
             l.wrote = false;
         }
+    }
+
+    fn spin(&self, label: String) {
+        if self.quiet || !self.interactive {
+            return;
+        }
+        let mut l = self.line.lock();
+        if l.thinking || l.wrote {
+            return;
+        }
+        l.spinner = None;
+        l.spinner = term::Spinner::start(label);
     }
 }
 
@@ -55,24 +77,31 @@ impl AgentHost for CLIHost {
             return ApprovalDecision::Deny;
         }
         self.end_line();
-        term::err(&format!("{}{}", term::yellow("? "), term::bold(&r.summary)));
+        let head = L("🔔 許可が必要です", "🔔 Permission needed");
+        let what = term::fit(&r.summary, term::width().saturating_sub(8));
+        term::err(&term::boxed(&[(head.clone(), term::bold(&term::yellow(&head))), (what.clone(), what)], term::yellow));
         if let Some(d) = r.detail.as_deref().filter(|d| !d.is_empty()) {
             let lines: Vec<&str> = d.lines().collect();
             let shown = lines.iter().take(60).cloned().collect::<Vec<_>>().join("\n");
-            term::err(&if d.starts_with("--- ") { term::diff(&shown) } else { term::dim(&shown) });
+            let body = if d.starts_with("--- ") { term::diff(&shown) } else { term::gray(&shown) };
+            term::err(&body.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n"));
             if lines.len() > 60 {
-                term::err(&term::dim(&format!("… ({} more lines)", lines.len() - 60)));
+                term::err(&term::gray(&format!("  … ({} more lines)", lines.len() - 60)));
             }
         }
         let memory = r.risk == ToolRisk::Memory;
-        let options = if memory { L("[y] 許す  [n] 断る", "[y] allow  [n] deny") } else { L("[y] 許す  [a] この会話では許す  [n] 断る", "[y] allow  [a] allow for this session  [n] deny") };
+        term::err(&format!("  {} {}", term::accent("1."), L("はい", "Yes")));
+        if !memory {
+            term::err(&format!("  {} {}", term::accent("2."), L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session")));
+        }
+        term::err(&format!("  {} {}", term::accent(if memory { "2." } else { "3." }), L("いいえ", "No")));
         loop {
-            let prompt = term::dim(&options) + " ";
-            let Some(a) = tokio::task::spawn_blocking(move || term::ask(&prompt)).await.ok().flatten() else { return ApprovalDecision::Deny };
-            match a.trim().to_lowercase().as_str() {
-                "y" | "yes" | "はい" => return ApprovalDecision::Allow,
-                "a" | "always" if !memory => return ApprovalDecision::AllowForConversation,
-                "n" | "no" | "" | "いいえ" => return ApprovalDecision::Deny,
+            let prompt = term::accent("❯") + " ";
+            let Some(a) = tokio::task::spawn_blocking(move || term::ask_inline(&prompt)).await.ok().flatten() else { return ApprovalDecision::Deny };
+            match (a.trim().to_lowercase().as_str(), memory) {
+                ("1" | "y" | "yes" | "はい", _) => return ApprovalDecision::Allow,
+                ("2" | "a" | "always", false) => return ApprovalDecision::AllowForConversation,
+                ("3" | "n" | "no" | "" | "いいえ", false) | ("2" | "n" | "no" | "" | "いいえ", true) => return ApprovalDecision::Deny,
                 _ => {}
             }
         }
@@ -83,46 +112,89 @@ impl AgentHost for CLIHost {
             return;
         }
         match e {
+            AgentEvent::Status(AgentStatus::Thinking) => self.spin(L("考えています…", "Thinking…")),
+            AgentEvent::Status(AgentStatus::RunningTool(s)) => {
+                self.end_line();
+                self.spin(term::fit(&s, 60) + "…");
+            }
+            AgentEvent::Status(AgentStatus::WaitingApproval) => {
+                self.line.lock().spinner = None;
+            }
             AgentEvent::Delta { text, thinking } => {
                 let mut l = self.line.lock();
                 if !thinking.is_empty() && self.show_thinking {
+                    l.spinner = None;
                     if !l.thinking {
-                        term::out(&term::dim(&format!("[{}] ", L("考え中", "thinking"))));
+                        term::out(&format!("{} ", term::gray("∘")));
                         l.thinking = true;
                     }
-                    term::out(&term::dim(&thinking));
+                    term::out(&term::gray(&thinking.replace('\n', "\n  ")));
                 }
                 if !text.is_empty() {
+                    l.spinner = None;
                     if l.thinking {
-                        term::out("\n");
+                        term::out("\n\n");
                         l.thinking = false;
                     }
-                    term::out(&text);
-                    l.wrote = true;
+                    if !l.wrote {
+                        term::out(&format!("{} ", term::accent("❀")));
+                        l.wrote = true;
+                        term::out(text.trim_start_matches('\n').replace('\n', "\n  ").as_str());
+                    } else {
+                        term::out(&text.replace('\n', "\n  "));
+                    }
                 }
             }
             AgentEvent::Append(m) if m.role == "tool" => {
                 self.end_line();
                 let status = m.tool_use.as_ref().map(|u| u.status);
-                let mark = match status {
-                    Some(ToolStatus::Done) => term::green("•"),
-                    Some(ToolStatus::Denied) => term::yellow("✗"),
-                    _ => term::red("!"),
+                let dot = match status {
+                    Some(ToolStatus::Done) => term::green("●"),
+                    Some(ToolStatus::Denied) => term::yellow("●"),
+                    _ => term::red("●"),
                 };
                 let summary = m.tool_use.as_ref().map(|u| u.summary.clone()).or(m.tool_name.clone()).unwrap_or_default();
-                term::err(&format!("{mark} {summary}"));
-                if let (Some(d), Some(ToolStatus::Done)) = (m.tool_use.as_ref().and_then(|u| u.diff.clone()).filter(|d| !d.is_empty()), status) {
-                    let lines: Vec<&str> = d.lines().collect();
-                    let more = if lines.len() > 30 { term::dim(&format!("\n… ({} more lines)", lines.len() - 30)) } else { String::new() };
-                    term::err(&(term::diff(&lines[..lines.len().min(30)].join("\n")) + &more));
+                term::err(&format!("{dot} {}", tool_title(&summary)));
+                let corner = term::gray("  ╰─ ");
+                let pad = "     ";
+                if m.tool_name.as_deref() == Some("update_plan") && status == Some(ToolStatus::Done) {
+                    let rows: Vec<String> = m
+                        .text
+                        .lines()
+                        .filter_map(|l| {
+                            if let Some(t) = l.strip_prefix("- [x] ") {
+                                Some(term::gray(&format!("☒ {t}")))
+                            } else if let Some(t) = l.strip_prefix("- [>] ") {
+                                Some(term::bold(&format!("☐ {t}")))
+                            } else {
+                                l.strip_prefix("- [ ] ").map(|t| format!("☐ {t}"))
+                            }
+                        })
+                        .collect();
+                    for (i, r) in rows.iter().enumerate() {
+                        term::err(&format!("{}{r}", if i == 0 { corner.clone() } else { pad.to_string() }));
+                    }
+                } else if let (Some(d), Some(ToolStatus::Done)) = (m.tool_use.as_ref().and_then(|u| u.diff.clone()).filter(|d| !d.is_empty()), status) {
+                    let first = m.text.lines().next().unwrap_or("").to_string();
+                    term::err(&format!("{corner}{}", term::gray(&first)));
+                    let lines: Vec<&str> = d.lines().filter(|l| !l.starts_with("---") && !l.starts_with("+++")).collect();
+                    let shown = term::diff(&lines[..lines.len().min(30)].join("\n"));
+                    term::err(&shown.lines().map(|l| format!("{pad}{l}")).collect::<Vec<_>>().join("\n"));
+                    if lines.len() > 30 {
+                        term::err(&term::gray(&format!("{pad}… ({} more lines)", lines.len() - 30)));
+                    }
+                } else {
+                    let lines: Vec<&str> = m.text.lines().filter(|l| !l.trim().is_empty()).collect();
+                    let first = lines.first().map(|l| term::fit(l.trim(), term::width().saturating_sub(10))).unwrap_or_default();
+                    let more = if lines.len() > 1 { term::gray(&format!(" … +{} {}", lines.len() - 1, L("行", "lines"))) } else { String::new() };
+                    let text = if status == Some(ToolStatus::Done) { term::gray(&first) } else { term::red(&first) };
+                    term::err(&format!("{corner}{text}{more}"));
                 }
-                if status == Some(ToolStatus::Failed) {
-                    term::err(&term::dim(&m.text.chars().take(300).collect::<String>()));
-                }
+                term::err("");
             }
             AgentEvent::Status(AgentStatus::Compacting) => {
                 self.end_line();
-                term::note(&L("（会話を要約して縮めています…）", "(summarizing earlier messages…)"));
+                self.spin(L("会話を要約して縮めています…", "Summarizing earlier messages…"));
             }
             _ => {}
         }

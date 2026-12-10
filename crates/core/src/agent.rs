@@ -495,7 +495,7 @@ impl AgentRunner {
     pub fn system(&self, c: &Conversation) -> String {
         let now = Local::now();
         let mut s = format!(
-            "You are lisorizon, a helpful assistant that runs locally on the user's Windows PC. Reply in the language the user writes in. Be clear and friendly. Current local time: {} (UTC{}).",
+            "You are lisorizon, a helpful assistant that runs locally on the user's Windows PC. Your name is written lisorizon and read りぞりぞん (Rizorizon) in Japanese: when you write your name in katakana or hiragana, use only りぞりぞん or リゾリゾン. Reply in the language the user writes in. Be clear and friendly. Current local time: {} (UTC{}).",
             now.format("%Y-%m-%d %A %H:%M"),
             now.format("%:z")
         );
