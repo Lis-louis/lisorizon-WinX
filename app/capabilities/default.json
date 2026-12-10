@@ -1,5 +1,5 @@
 {
   "identifier": "default",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-set-title", "dialog:allow-open", "notification:default"]
+  "permissions": ["core:default", "core:window:allow-set-title", "dialog:allow-open", "dialog:allow-save", "notification:default"]
 }

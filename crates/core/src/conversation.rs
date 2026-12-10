@@ -170,6 +170,57 @@ impl Conversation {
         Conversation { id: Uuid::new_v4(), title: String::new(), created: now, updated: now, model, mode, workspace, tools: None, approval: None, summary: None, project: None, messages: vec![] }
     }
 
+    /// Markdown に書き出す（考えた過程は入れない）
+    pub fn to_markdown(&self) -> String {
+        use crate::lang::say;
+        let title = if self.title.is_empty() { say("（無題）", "(Untitled)") } else { self.title.clone() };
+        let mut s = format!("# {title}\n\n");
+        let local = self.created.with_timezone(&chrono::Local);
+        s += &format!("- {}: {}\n", say("日時", "Date"), local.format("%Y-%m-%d %H:%M"));
+        if let Some(m) = &self.model {
+            s += &format!("- {}: {m}\n", say("モデル", "Model"));
+        }
+        if self.mode == ConversationMode::Work {
+            s += &format!("- {}: {}\n", say("作業フォルダ", "Work folder"), self.workspace.clone().unwrap_or_default());
+        }
+        if let Some(sum) = self.summary.as_ref().filter(|x| !x.is_empty()) {
+            s += &format!("\n> {}\n>\n> {}\n", say("ここより前の会話の要約：", "Summary of earlier messages:"), sum.replace('\n', "\n> "));
+        }
+        for m in self.messages.iter().filter(|m| !m.compacted) {
+            match m.role.as_str() {
+                "user" => {
+                    s += &format!("\n---\n\n**{}**", say("あなた", "You"));
+                    if let Some(k) = &m.skill {
+                        s += &format!(" `/{}`", k.name);
+                    }
+                    s += "\n\n";
+                    for a in &m.attachments {
+                        s += &format!("📎 {}\n\n", a.name);
+                    }
+                    s += &m.text;
+                    s += "\n";
+                }
+                "assistant" => {
+                    if m.text.trim().is_empty() {
+                        continue;
+                    }
+                    s += &format!("\n**lisorizon**\n\n{}\n", m.text);
+                }
+                "tool" => {
+                    let (sum, st) = m.tool_use.as_ref().map(|u| (u.summary.clone(), u.status)).unwrap_or((m.tool_name.clone().unwrap_or_default(), ToolStatus::Done));
+                    let mark: String = match st {
+                        ToolStatus::Done => "✓".into(),
+                        ToolStatus::Denied => say("（断った）", "(denied)"),
+                        ToolStatus::Failed => say("（失敗）", "(failed)"),
+                    };
+                    s += &format!("\n> 🔧 {sum} {mark}\n");
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
     /// 最初の発言から題を作る
     pub fn title_from(text: &str) -> String {
         let line = text.lines().next().unwrap_or(text).trim();
@@ -390,5 +441,27 @@ pub mod attachments {
             text = text.chars().take(MAX_TEXT).collect::<String>() + "\n…(truncated)";
         }
         Ok(Attachment::text(&name, text))
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn markdown_has_turns_and_tools() {
+        let mut c = Conversation::new(ConversationMode::Chat, Some("gemma".into()), None);
+        c.title = "Hello".into();
+        c.messages.push(StoredMessage::user("hi there", vec![]));
+        let mut t = StoredMessage::new("tool", "12:00");
+        t.tool_use = Some(ToolUse { status: ToolStatus::Done, summary: "Check the time".into(), diff: None });
+        c.messages.push(t);
+        let mut a = StoredMessage::new("assistant", "It is noon.");
+        a.thinking = "secret".into();
+        c.messages.push(a);
+        let md = c.to_markdown();
+        assert!(md.starts_with("# Hello\n"));
+        assert!(md.contains("gemma") && md.contains("hi there") && md.contains("It is noon.") && md.contains("🔧 Check the time"));
+        assert!(!md.contains("secret"));
     }
 }

@@ -119,6 +119,7 @@ function renderSidebar() {
         'div.row' + (C && c.id === C.id ? '.on' : ''),
         { onclick: () => invoke('open_conversation', { id: c.id }), oncontextmenu: (e) => contextMenu(e, [
           { label: L('名前を変える…', 'Rename…'), run: () => rename(c) },
+          { label: L('Markdown で書き出す…', 'Export as Markdown…'), run: () => exportChat(c.id, c.title) },
           ...(projects.length ? ['-', { header: L('プロジェクトに入れる', 'Move to project') },
             ...projects.map((p) => ({ label: p.name, on: c.project === p.id, run: () => invoke('move_to_project', { conversation: c.id, project: p.id }) })),
             c.project ? { label: L('プロジェクトから出す', 'Remove from project'), run: () => invoke('move_to_project', { conversation: c.id, project: null }) } : null] : []),
@@ -256,6 +257,7 @@ function optionsMenu() {
   }
   items.push('-');
   items.push({ label: L('会話を今すぐ要約して縮める', 'Summarize and Shorten Now'), off: S.generating || live <= 2, run: () => invoke('compact') });
+  items.push({ label: L('Markdown で書き出す…', 'Export as Markdown…'), off: !C || !C.messages.length, run: () => exportChat(C.id, C.title) });
   menu($('options'), items);
 }
 
@@ -892,4 +894,17 @@ function projectDialog(p) {
     } },
     { label: L('やめる', 'Cancel'), cancel: true },
   ], box);
+}
+
+// MARK: 書き出す
+
+async function exportChat(id, title) {
+  const safe = (title || 'chat').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+  const path = await T.dialog.save({ title: L('会話を書き出す', 'Export conversation'), defaultPath: safe + '.md', filters: [{ name: 'Markdown', extensions: ['md'] }] });
+  if (!path) return;
+  try {
+    await invoke('export_conversation', { id, path });
+  } catch (e) {
+    showError(String(e));
+  }
 }

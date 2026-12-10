@@ -52,6 +52,22 @@ pub fn new_conversation(app: S, work: bool, workspace: Option<String>) {
 pub fn open_conversation(app: S, id: Uuid) {
     app.open(id);
 }
+/// 会話を Markdown のファイルに書き出す
+#[tauri::command]
+pub fn export_conversation(app: S, id: Uuid, path: String) -> Result<(), String> {
+    let c = {
+        let ui = app.ui.lock();
+        if ui.current.id == id { Some(ui.current.clone()) } else { None }
+    };
+    let c = c.or_else(|| app.store.load(&id)).ok_or_else(|| lisorizon_core::lang::say("会話が見つかりません。", "Conversation not found."))?;
+    let p = PathBuf::from(&path);
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("markdown")) {
+        return Err(lisorizon_core::lang::say("保存先は .md か .txt にしてください。", "Save as .md or .txt."));
+    }
+    std::fs::write(&p, c.to_markdown()).map_err(|e| e.to_string())?;
+    state::reveal(&p);
+    Ok(())
+}
 #[tauri::command]
 pub fn delete_conversation(app: S, id: Uuid) {
     app.delete(id);

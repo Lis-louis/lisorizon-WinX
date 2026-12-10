@@ -369,6 +369,13 @@ async fn slash(text: &str, s: &mut Session) -> R<bool> {
             }
         }
         "/undo" => s.undo(),
+        "/export" => {
+            let path = if arg.is_empty() { format!("{}.md", s.conversation.id.simple()) } else { arg.to_string() };
+            match std::fs::write(&path, s.conversation.to_markdown()) {
+                Ok(()) => term::note(&(L("書き出しました：", "exported: ") + &path)),
+                Err(e) => term::err(&e.to_string()),
+            }
+        }
         "/skills" => {
             let list = s.context().skills;
             if list.is_empty() {
@@ -732,6 +739,7 @@ fn slash_help() -> String {
 /memory           覚えていること
 /skills           スキルの一覧（/名前 で使う）
 /undo             最後の頼みでのファイルの変更を戻す
+/export [ファイル]  会話を Markdown に書き出す
 /status           保護とモデルの様子
 /quit             終わる",
         "/new              start a new conversation
@@ -747,6 +755,7 @@ fn slash_help() -> String {
 /memory           saved memory
 /skills           list skills (use one with /NAME)
 /undo             undo file changes from the last request
+/export [FILE]    export the conversation as Markdown
 /status           protection and model status
 /quit             quit",
     )

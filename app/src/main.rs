@@ -132,6 +132,7 @@ fn main() {
             commands::new_conversation,
             commands::open_conversation,
             commands::delete_conversation,
+            commands::export_conversation,
             commands::rename_conversation,
             commands::search,
             commands::send,
