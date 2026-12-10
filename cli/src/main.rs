@@ -50,7 +50,7 @@ impl From<std::io::Error> for CLIError {
 type R<T = ()> = Result<T, CLIError>;
 
 /// 引数の読み取り
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 struct Options {
     command: String,
     rest: Vec<String>,
@@ -457,7 +457,10 @@ async fn resume(o: &Options) -> R {
         term::err(&format!("{}{}", if m.role == "user" { term::bold("› ") } else { String::new() }, m.text.chars().take(500).collect::<String>()));
     }
     let mode = c.mode;
-    chat(o, mode, Some(c)).await
+    // 番号は頼みではない（そのあとに書いた言葉だけを送る）
+    let mut rest = o.clone();
+    rest.rest.remove(0);
+    chat(&rest, mode, Some(c)).await
 }
 
 fn history(query: &str) {
