@@ -391,7 +391,20 @@ function restoreFiles(m) {
     ]);
 }
 
+/** 計画（update_plan）の結果をチェックリストにする */
+function planCard(m) {
+  const rows = m.text.split('\n').map((l) => l.match(/^- \[(x|>| )\] (.*)$/)).filter(Boolean);
+  if (!rows.length) return null;
+  return h('div.plan', { 'data-id': m.id },
+    h('div.plan-head', icon('summary'), L('計画', 'Plan'), h('span.caption', `${rows.filter((r) => r[1] === 'x').length}/${rows.length}`)),
+    rows.map((r) => h('div.plan-row.' + (r[1] === 'x' ? 'done' : r[1] === '>' ? 'doing' : 'todo'), h('span.box', r[1] === 'x' ? '✓' : r[1] === '>' ? '▶' : ''), h('span', r[2]))));
+}
+
 function toolCard(m) {
+  if (m.toolName === 'update_plan' && m.toolUse && m.toolUse.status === 'done') {
+    const p = planCard(m);
+    if (p) return p;
+  }
   const use = m.toolUse;
   const st = use && use.status;
   const [ic, color] = st === 'done' ? ['check', 'green'] : st === 'denied' ? ['hand', 'amber'] : ['warning', 'pink'];

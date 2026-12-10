@@ -39,6 +39,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { name: "clipboard_read", ja: "クリップボードを読む", en: "Read the clipboard", modes: BOTH },
     Entry { name: "clipboard_write", ja: "クリップボードに入れる", en: "Copy to the clipboard", modes: BOTH },
     Entry { name: "use_skill", ja: "スキルを使う", en: "Use skills", modes: BOTH },
+    Entry { name: "update_plan", ja: "計画を立てて進める（作業モード）", en: "Plan and track steps (work mode)", modes: &[ConversationMode::Work] },
 ];
 
 const FILE_TOOLS: &[&str] = &["list_files", "read_file", "search_files", "write_file", "edit_file", "move_file", "make_folder"];
@@ -62,6 +63,7 @@ pub fn built_in() -> Vec<Arc<dyn AgentTool>> {
         Arc::new(basic::ClipboardWriteTool::default()),
         Arc::new(skill::UseSkillTool::default()),
         Arc::new(skill::ReadSkillFileTool::default()),
+        Arc::new(basic::UpdatePlanTool::default()),
     ]
 }
 

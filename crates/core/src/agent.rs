@@ -495,6 +495,9 @@ impl AgentRunner {
         } else if use_tools && !self.context.folders.is_empty() {
             s += &format!("\nFolders you may read and organize: {}", self.context.folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "));
         }
+        if use_tools && self.tools.iter().any(|t| t.spec().name == "update_plan") {
+            s += "\nFor a task with several steps, first write a short plan with update_plan, then update it as you finish each step.";
+        }
         if use_tools && self.tools.iter().any(|t| t.spec().name == "use_skill") {
             s += &crate::skills::prompt_list(&self.context.skills);
         }

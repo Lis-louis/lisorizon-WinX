@@ -324,3 +324,92 @@ mod tests {
         assert!(evaluate(&"(".repeat(200)).is_err());
     }
 }
+
+/// 作業の計画（手順の一覧）を書き出し、進むたびに直す。小さいモデルが長い作業で迷わないように
+pub struct UpdatePlanTool(ToolSpec);
+impl Default for UpdatePlanTool {
+    fn default() -> Self {
+        UpdatePlanTool(ToolSpec {
+            name: "update_plan".into(),
+            description: "Write or update your plan for a task with several steps. Give every step each time, with its status. Keep exactly one step in_progress until all are done.".into(),
+            parameters: json!({"type": "object", "properties": {
+                "steps": {"type": "array", "description": "All steps in order.", "items": {"type": "object", "properties": {
+                    "step": {"type": "string", "description": "What to do, briefly."},
+                    "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}
+                }, "required": ["step", "status"]}}
+            }, "required": ["steps"]}),
+            risk: ToolRisk::Read,
+        })
+    }
+}
+
+/// 計画の 1 つの手順
+pub fn plan_lines(a: &Value) -> Vec<(String, String)> {
+    let steps = match a.get("steps") {
+        Some(Value::Array(v)) => v.clone(),
+        // 文字列で渡すモデルもある
+        Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s).unwrap_or_else(|_| s.lines().map(|l| json!({"step": l, "status": "pending"})).collect()),
+        _ => vec![],
+    };
+    steps
+        .iter()
+        .filter_map(|st| {
+            let (text, status) = match st {
+                Value::String(t) => (t.clone(), "pending".to_string()),
+                o => (o["step"].as_str().unwrap_or("").to_string(), o["status"].as_str().unwrap_or("pending").to_string()),
+            };
+            let text = text.trim().to_string();
+            let status = match status.as_str() {
+                "done" | "completed" | "complete" => "done",
+                "in_progress" | "in-progress" | "doing" | "active" => "in_progress",
+                _ => "pending",
+            };
+            (!text.is_empty()).then(|| (text, status.to_string()))
+        })
+        .take(30)
+        .collect()
+}
+
+#[async_trait]
+impl AgentTool for UpdatePlanTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    fn summary(&self, a: &Value) -> String {
+        let l = plan_lines(a);
+        let done = l.iter().filter(|(_, s)| s == "done").count();
+        format!("{}（{done}/{}）", say("計画", "Plan"), l.len())
+    }
+    async fn run(&self, a: &Value, _c: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let l = plan_lines(a);
+        if l.is_empty() {
+            return tool_err("steps is required: a list of {step, status}.");
+        }
+        let mut text: String = l
+            .iter()
+            .map(|(t, s)| format!("- [{}] {t}", match s.as_str() { "done" => "x", "in_progress" => ">", _ => " " }))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let next = l.iter().find(|(_, s)| s != "done");
+        text += &match next {
+            Some((t, _)) => format!("\n\nPlan saved. Now work on: {t}"),
+            None => "\n\nAll steps are done. Tell the user what you did.".to_string(),
+        };
+        Ok(ToolOutput::new(text))
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn plan_is_written_as_a_checklist() {
+        let a = json!({"steps": [{"step": "Read", "status": "done"}, {"step": "Fix", "status": "in_progress"}, {"step": "Test", "status": "pending"}]});
+        let out = UpdatePlanTool::default().run(&a, &ToolContext::default()).await.unwrap().text;
+        assert!(out.starts_with("- [x] Read\n- [>] Fix\n- [ ] Test"));
+        assert!(out.contains("Now work on: Fix"));
+        // 文字列で渡されても読む
+        assert_eq!(plan_lines(&json!({"steps": "one\ntwo"})).len(), 2);
+    }
+}
