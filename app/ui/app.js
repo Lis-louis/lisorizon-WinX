@@ -54,6 +54,7 @@ function staticTexts() {
   $('new-chat').title = L('新しい会話（Ctrl+N）', 'New chat (Ctrl+N)');
   $('new-menu').title = L('新しい作業も選べます', 'Also start a work session');
   $('attach').title = L('ファイルを添える（文・PDF・画像）', 'Attach files (text, PDF, images)');
+  $('mic').title = L('声で入力（Windows の音声入力。Win+H でも使えます）', 'Voice typing (Windows voice typing; Win+H also works)');
   $('options').title = L('この会話の設定', 'Options for this conversation');
   $('model-menu').title = L('会話で使うモデル', 'The model for this chat');
 }
@@ -640,6 +641,15 @@ $('send').addEventListener('click', () => (S.generating ? invoke('stop') : submi
 $('attach').addEventListener('click', async () => {
   const files = await chooseFiles();
   if (files.length) invoke('attach', { paths: files });
+});
+$('mic').addEventListener('mousedown', (e) => e.preventDefault()); // 入力欄から焦点を外さない
+$('mic').addEventListener('click', async () => {
+  input.focus();
+  try {
+    await invoke('voice_typing');
+  } catch (e) {
+    showError(String(e));
+  }
 });
 $('model-menu').addEventListener('click', modelMenu);
 $('options').addEventListener('click', optionsMenu);

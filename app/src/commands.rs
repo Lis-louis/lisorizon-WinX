@@ -291,6 +291,21 @@ pub fn reveal(what: String) {
 pub fn reveal_models(app: S) {
     state::reveal(&app.folder());
 }
+/// Windows の音声入力（Win+H）を始める。入力欄に話した言葉が入る
+#[tauri::command]
+pub fn voice_typing() -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_H, VK_LWIN};
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
+    };
+    let inputs = [key(VK_LWIN, false), key(VK_H, false), key(VK_H, true), key(VK_LWIN, true)];
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        return Err(lisorizon_core::lang::say("音声入力を始められませんでした。Windows キー + H を押してください。", "Could not start voice typing. Press Windows key + H."));
+    }
+    Ok(())
+}
 #[tauri::command]
 pub fn copy_text(text: String) {
     let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));

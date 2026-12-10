@@ -184,6 +184,7 @@ fn main() {
             commands::reveal,
             commands::reveal_models,
             commands::copy_text,
+            commands::voice_typing,
             commands::license,
             commands::cli_installed,
             commands::cli_install,

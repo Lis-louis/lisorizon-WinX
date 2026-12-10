@@ -32,4 +32,4 @@ tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 winreg = "0.55"
 arboard = "3"
-windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
