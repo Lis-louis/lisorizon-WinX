@@ -21,6 +21,7 @@ struct Line {
     wrote: bool,
     told_no_tty: bool,
     spinner: Option<term::Spinner>,
+    md: Option<term::Markdown>,
 }
 
 pub struct CLIHost {
@@ -34,8 +35,8 @@ pub struct CLIHost {
 /// 「書く：card.txt」を「書く(card.txt)」にする
 fn tool_title(summary: &str) -> String {
     match summary.split_once('：').or_else(|| summary.split_once(": ")) {
-        Some((verb, what)) if !what.trim().is_empty() => format!("{}{}", term::bold(verb.trim()), term::gray(&format!("({})", term::fit(what.trim(), 70)))),
-        _ => term::bold(summary),
+        Some((verb, what)) if !what.trim().is_empty() => format!("{}{}{}{}", term::bold(&term::accent(verb.trim())), term::gray("("), term::sky(&term::fit(what.trim(), 70)), term::gray(")")),
+        _ => term::bold(&term::accent(summary)),
     }
 }
 
@@ -43,6 +44,9 @@ impl CLIHost {
     pub fn end_line(&self) {
         let mut l = self.line.lock();
         l.spinner = None;
+        if let Some(mut md) = l.md.take() {
+            term::out(&md.finish());
+        }
         if l.thinking || l.wrote {
             term::out("\n");
             l.thinking = false;
@@ -90,13 +94,13 @@ impl AgentHost for CLIHost {
             }
         }
         let memory = r.risk == ToolRisk::Memory;
-        term::err(&format!("  {} {}", term::accent("1."), L("はい", "Yes")));
+        term::err(&format!("  {} {}", term::leaf("1."), term::leaf(&L("はい", "Yes"))));
         if !memory {
-            term::err(&format!("  {} {}", term::accent("2."), L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session")));
+            term::err(&format!("  {} {}", term::sky("2."), term::sky(&L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session"))));
         }
-        term::err(&format!("  {} {}", term::accent(if memory { "2." } else { "3." }), L("いいえ", "No")));
+        term::err(&format!("  {} {}", term::pink(if memory { "2." } else { "3." }), term::pink(&L("いいえ", "No"))));
         loop {
-            let prompt = term::accent("❯") + " ";
+            let prompt = term::gold("❯") + " ";
             let Some(a) = tokio::task::spawn_blocking(move || term::ask_inline(&prompt)).await.ok().flatten() else { return ApprovalDecision::Deny };
             match (a.trim().to_lowercase().as_str(), memory) {
                 ("1" | "y" | "yes" | "はい", _) => return ApprovalDecision::Allow,
@@ -125,10 +129,10 @@ impl AgentHost for CLIHost {
                 if !thinking.is_empty() && self.show_thinking {
                     l.spinner = None;
                     if !l.thinking {
-                        term::out(&format!("{} ", term::gray("∘")));
+                        term::out(&format!("{} ", term::rgb("∘", 180, 160, 230)));
                         l.thinking = true;
                     }
-                    term::out(&term::gray(&thinking.replace('\n', "\n  ")));
+                    term::out(&term::rgb(&thinking.replace('\n', "\n  "), 150, 145, 175));
                 }
                 if !text.is_empty() {
                     l.spinner = None;
@@ -136,13 +140,13 @@ impl AgentHost for CLIHost {
                         term::out("\n\n");
                         l.thinking = false;
                     }
-                    if !l.wrote {
-                        term::out(&format!("{} ", term::accent("❀")));
+                    let first = !l.wrote;
+                    if first {
+                        term::out(&format!("{} ", term::pink("❀")));
                         l.wrote = true;
-                        term::out(text.trim_start_matches('\n').replace('\n', "\n  ").as_str());
-                    } else {
-                        term::out(&text.replace('\n', "\n  "));
                     }
+                    let md = l.md.get_or_insert_with(term::Markdown::new);
+                    term::out(&md.feed(if first { text.trim_start_matches('\n') } else { &text }));
                 }
             }
             AgentEvent::Append(m) if m.role == "tool" => {
@@ -155,7 +159,7 @@ impl AgentHost for CLIHost {
                 };
                 let summary = m.tool_use.as_ref().map(|u| u.summary.clone()).or(m.tool_name.clone()).unwrap_or_default();
                 term::err(&format!("{dot} {}", tool_title(&summary)));
-                let corner = term::gray("  ╰─ ");
+                let corner = term::rgb("  ╰─ ", 125, 135, 255);
                 let pad = "     ";
                 if m.tool_name.as_deref() == Some("update_plan") && status == Some(ToolStatus::Done) {
                     let rows: Vec<String> = m
@@ -163,11 +167,11 @@ impl AgentHost for CLIHost {
                         .lines()
                         .filter_map(|l| {
                             if let Some(t) = l.strip_prefix("- [x] ") {
-                                Some(term::gray(&format!("☒ {t}")))
+                                Some(format!("{} {}", term::leaf("☒"), term::gray(t)))
                             } else if let Some(t) = l.strip_prefix("- [>] ") {
-                                Some(term::bold(&format!("☐ {t}")))
+                                Some(format!("{} {}", term::gold("☐"), term::bold(&term::gold(t))))
                             } else {
-                                l.strip_prefix("- [ ] ").map(|t| format!("☐ {t}"))
+                                l.strip_prefix("- [ ] ").map(|t| format!("{} {t}", term::gray("☐")))
                             }
                         })
                         .collect();

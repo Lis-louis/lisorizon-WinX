@@ -256,7 +256,7 @@ async fn chat(o: &Options, mode: ConversationMode, existing: Option<Conversation
     }
     loop {
         term::err(&term::rule());
-        term::out(&format!("{} ", term::accent(if s.conversation.mode == ConversationMode::Work { "work ♪" } else { "♪" })));
+        term::out(&if s.conversation.mode == ConversationMode::Work { format!("{} {} ", term::gold("work"), term::pink("♪")) } else { format!("{} ", term::pink("♪")) });
         let Some(line) = tokio::task::spawn_blocking(term::read_line).await.ok().flatten() else {
             term::out("\n");
             return Ok(());
@@ -296,21 +296,32 @@ fn banner(s: &Session) {
     let c = &s.conversation;
     let ver = env!("CARGO_PKG_VERSION");
     let title_plain = format!("🔔 lisorizon  りぞりぞん  v{ver}");
-    let title = format!("🔔 {}  {}  {}", term::bold(&term::accent("lisorizon")), term::accent("りぞりぞん"), term::gray(&format!("v{ver}")));
+    let title = format!("🔔 {}  {}  {}", term::gradient("lisorizon"), term::pink("りぞりぞん"), term::gold(&format!("v{ver}")));
     let mut rows = vec![(title_plain, title), (String::new(), String::new())];
-    let mut row = |k: String, v: String| {
+    let mut row = |k: String, v: String, paint: fn(&str) -> String| {
         let plain = format!("{k}  {v}");
-        rows.push((plain, format!("{}  {v}", term::gray(&k))));
+        rows.push((plain, format!("{}  {}", term::gray(&k), paint(&v))));
     };
     let mode = if c.mode == ConversationMode::Work { L("作業", "work") } else { L("会話", "chat") };
-    row(L("モデル    ", "model   "), c.model.clone().unwrap_or_else(|| "?".into()));
-    row(L("モード    ", "mode    "), mode);
+    row(L("モデル    ", "model   "), c.model.clone().unwrap_or_else(|| "?".into()), term::sky);
+    row(L("モード    ", "mode    "), mode, if c.mode == ConversationMode::Work { term::gold } else { term::leaf });
     if let (ConversationMode::Work, Some(w)) = (c.mode, &c.workspace) {
-        row(L("フォルダ  ", "folder  "), tilde(w));
+        row(L("フォルダ  ", "folder  "), tilde(w), term::accent);
     }
-    row(L("許す範囲  ", "approval"), c.approval.unwrap_or(s.config.agent.approval).as_str().to_string());
+    let approval = c.approval.unwrap_or(s.config.agent.approval).as_str().to_string();
+    // 広く許すほど目立つ色に
+    let paint: fn(&str) -> String = match approval.as_str() { "full-auto" => term::pink, "auto-edit" => term::gold, _ => term::leaf };
+    row(L("許す範囲  ", "approval"), approval, paint);
     term::err(&term::boxed(&rows, term::accent));
-    term::note(&format!("  {}", L("/help で使い方 · / でスキル · Ctrl-C で止める · Ctrl-Z と Enter で終わる", "/help for commands · / for skills · Ctrl-C stops · Ctrl-Z then Enter quits")));
+    let sep = term::gray(" · ");
+    let tip = |k: &str, v: String| format!("{} {}", term::sky(k), term::gray(&v));
+    term::err(&format!(
+        "  {}{sep}{}{sep}{}{sep}{}",
+        tip("/help", L("使い方", "commands")),
+        tip("/", L("スキル", "skills")),
+        tip("Ctrl-C", L("止める", "stop")),
+        tip("Ctrl-Z ⏎", L("終わる", "quit"))
+    ));
     term::err("");
 }
 

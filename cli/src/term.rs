@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 pub fn color() -> bool {
     static C: OnceLock<bool> = OnceLock::new();
-    *C.get_or_init(|| std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none())
+    *C.get_or_init(|| std::env::var_os("NO_COLOR").is_none() && (std::io::stdout().is_terminal() || std::env::var("CLICOLOR_FORCE").is_ok_and(|v| v != "0")))
 }
 pub fn interactive() -> bool {
     std::io::stdin().is_terminal()
@@ -193,9 +193,19 @@ pub fn boxed(lines: &[(String, String)], color: fn(&str) -> String) -> String {
     s + &color(&format!("╰{}╯", "─".repeat(inner + 2)))
 }
 
-/// 端末いっぱいの細い線
+/// 端末いっぱいの細い線（青紫から桜色へ、薄く）
 pub fn rule() -> String {
-    gray(&"─".repeat(width().saturating_sub(1)))
+    let n = width().saturating_sub(1);
+    if !color() {
+        return "─".repeat(n);
+    }
+    let mut out = String::new();
+    for i in 0..n {
+        let t = i as f32 / n.max(1) as f32;
+        let mix = |x: f32, y: f32| (x + (y - x) * t) as u8;
+        out += &format!("\x1b[38;2;{};{};{}m─", mix(85.0, 170.0), mix(90.0, 100.0), mix(170.0, 130.0));
+    }
+    out + "\x1b[0m"
 }
 
 /// 考えている間に回す印
@@ -206,19 +216,24 @@ pub struct Spinner {
 
 impl Spinner {
     pub fn start(label: String) -> Option<Spinner> {
-        if !color() {
+        // 端末に出すときだけ回す（ファイルやパイプに書くと行が残る）
+        if !color() || !std::io::stderr().is_terminal() {
             return None;
         }
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let s2 = stop.clone();
         let handle = std::thread::spawn(move || {
             // 鈴が揺れて、音が広がる
-            const FRAMES: [&str; 8] = ["🔔     ", "🔔 ·   ", "🔔 ·∘  ", "🔔 ·∘○ ", "🔔  ∘○ ", "🔔   ○ ", "🔔     ", "🔔     "];
+            const FRAMES: [&str; 8] = ["     ", " ·   ", " ·∘  ", " ·∘○ ", "  ∘○ ", "   ○ ", "     ", "     "];
+            // 波紋は 1 文字ずつ色を変える（青紫・水色・桜色）
+            let ripple = |f: &str| -> String {
+                f.chars().enumerate().map(|(k, c)| match k % 3 { 1 => accent(&c.to_string()), 2 => sky(&c.to_string()), _ => pink(&c.to_string()) }).collect()
+            };
             let t0 = std::time::Instant::now();
             let mut i = 0;
             while !s2.load(std::sync::atomic::Ordering::SeqCst) {
                 let secs = t0.elapsed().as_secs();
-                let line = format!("\r\x1b[2K{} {} {}", FRAMES[i % FRAMES.len()], accent(&label), gray(&format!("({secs}s · {})", crate::L("Ctrl-C で止める", "Ctrl-C to stop"))));
+                let line = format!("\r\x1b[2K🔔{} {} {}", ripple(FRAMES[i % FRAMES.len()]), gold(&label), gray(&format!("({secs}s · {})", crate::L("Ctrl-C で止める", "Ctrl-C to stop"))));
                 let mut e = std::io::stderr().lock();
                 let _ = e.write_all(line.as_bytes());
                 let _ = e.flush();
@@ -240,5 +255,212 @@ impl Drop for Spinner {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+// MARK: 色（りぞりぞんの鈴の色）
+
+pub fn rgb(s: &str, r: u8, g: u8, b: u8) -> String {
+    paint(s, &format!("38;2;{r};{g};{b}"))
+}
+/// 鈴の金色
+pub fn gold(s: &str) -> String {
+    rgb(s, 245, 196, 92)
+}
+/// 桜色
+pub fn pink(s: &str) -> String {
+    rgb(s, 255, 143, 186)
+}
+/// 水色
+pub fn sky(s: &str) -> String {
+    rgb(s, 110, 200, 240)
+}
+/// 若葉色
+pub fn leaf(s: &str) -> String {
+    rgb(s, 150, 210, 130)
+}
+
+/// 青紫から桜色へ、1 文字ずつ色を変える
+pub fn gradient(s: &str) -> String {
+    if !color() {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len().max(2) - 1;
+    let (a, b) = ((125.0, 135.0, 255.0), (255.0, 143.0, 186.0));
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        let t = i as f32 / n as f32;
+        let mix = |x: f32, y: f32| (x + (y - x) * t) as u8;
+        out += &format!("\x1b[1;38;2;{};{};{}m{c}", mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2));
+    }
+    out + "\x1b[0m"
+}
+
+/// 流れてくる返事に色をつける（コード・見出し・箇条書き・太字）
+#[derive(Default)]
+pub struct Markdown {
+    line_start: bool,
+    ticks: usize,
+    ticks_at_start: bool,
+    fence: bool,
+    inline: bool,
+    heading: bool,
+    stars: usize,
+    bold: bool,
+    /// 行の頭の「-」か「*」（次が空白なら箇条書きの印）
+    mark: Option<char>,
+}
+
+impl Markdown {
+    pub fn new() -> Self {
+        Markdown { line_start: true, ..Default::default() }
+    }
+
+    fn style(&self, s: &str) -> String {
+        if self.fence {
+            leaf(s)
+        } else if self.inline {
+            pink(s)
+        } else if self.heading {
+            bold(&accent(s))
+        } else if self.bold {
+            bold(&gold(s))
+        } else {
+            s.to_string()
+        }
+    }
+
+    fn flush(&mut self) -> String {
+        let mut out = String::new();
+        if self.ticks > 0 {
+            let t = "`".repeat(self.ticks);
+            if self.ticks >= 3 && self.ticks_at_start {
+                self.fence = !self.fence;
+                out += &gray(&t);
+            } else if !self.fence {
+                self.inline = !self.inline;
+                out += &gray(&t);
+            } else {
+                out += &leaf(&t);
+            }
+            self.ticks = 0;
+        }
+        if self.stars > 0 {
+            let t = "*".repeat(self.stars);
+            if self.stars >= 2 && !self.fence && !self.inline {
+                self.bold = !self.bold;
+                out += &gray(&t);
+            } else {
+                out += &self.style(&t);
+            }
+            self.stars = 0;
+        }
+        out
+    }
+
+    /// 1 かたまり分を色つきの文にする（改行のあとは 2 文字下げる）
+    pub fn feed(&mut self, text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if let Some(m) = self.mark.take() {
+                if c == ' ' {
+                    out += &accent("•");
+                } else if m == '*' {
+                    self.stars = 1;
+                } else {
+                    out += &self.style("-");
+                }
+            }
+            if c == '`' {
+                if self.stars > 0 {
+                    out += &self.flush();
+                }
+                if self.ticks == 0 {
+                    self.ticks_at_start = self.line_start;
+                }
+                self.ticks += 1;
+                self.line_start = false;
+                continue;
+            }
+            if c == '*' && !self.fence && !self.inline {
+                if self.ticks > 0 {
+                    out += &self.flush();
+                }
+                if self.line_start && self.stars == 0 {
+                    self.mark = Some('*');
+                    self.line_start = false;
+                    continue;
+                }
+                self.stars += 1;
+                self.line_start = false;
+                continue;
+            }
+            out += &self.flush();
+            if c == '\n' {
+                out += "\n  ";
+                self.line_start = true;
+                self.heading = false;
+                self.inline = false;
+                self.bold = false;
+                continue;
+            }
+            if self.line_start && !self.fence {
+                if c == '#' {
+                    self.heading = true;
+                    out += &gray("#");
+                    continue;
+                }
+                if c == '-' {
+                    self.mark = Some('-');
+                    self.line_start = false;
+                    continue;
+                }
+                if c.is_ascii_digit() {
+                    out += &sky(&c.to_string());
+                    continue;
+                }
+            }
+            if c != ' ' || !self.line_start {
+                self.line_start = false;
+            }
+            out += &self.style(&c.to_string());
+        }
+        out
+    }
+
+    pub fn finish(&mut self) -> String {
+        let mut out = match self.mark.take() {
+            Some('*') => self.style("*"),
+            Some(m) => self.style(&m.to_string()),
+            None => String::new(),
+        };
+        out += &self.flush();
+        *self = Markdown::new();
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Markdown;
+
+    /// 色をつけない（テストは端末でないので色なし）
+    fn run(chunks: &[&str]) -> String {
+        let mut md = Markdown::new();
+        let mut out: String = chunks.iter().map(|c| md.feed(c)).collect();
+        out += &md.finish();
+        out
+    }
+
+    #[test]
+    fn bullets_split_across_chunks() {
+        assert_eq!(run(&["*", "   a
+", "-", " b"]), "•   a
+  • b");
+        assert_eq!(run(&["**bold** x"]), "**bold** x");
+        assert_eq!(run(&["-1 and *x"]), "-1 and *x");
+        assert_eq!(run(&["*"]), "*");
     }
 }
