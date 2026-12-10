@@ -9,6 +9,7 @@ pub mod context;
 pub mod conversation;
 pub mod error;
 pub mod gguf;
+pub mod hooks;
 pub mod governor;
 pub mod lang;
 pub mod memory_guard;

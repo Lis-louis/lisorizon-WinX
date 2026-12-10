@@ -467,6 +467,16 @@ const PANES = {
         h('div.line', { style: { justifyContent: 'flex-end' } }, h('button.btn', { onclick: () => mcpDialog(-1) }, L('MCP を足す…', 'Add MCP server…'))),
         note(L('MCP のプログラムは、あなたの PC で囲いなしに動きます。HTTP の MCP には、AI が道具に渡す内容が送られます。信頼できるものだけを足してください。読むだけと示された道具以外は、使う前にたずねます。', 'MCP programs run on your PC without a sandbox, and HTTP MCP servers receive what the AI passes to their tools. Add only ones you trust. Tools not marked read-only ask before use.')),
       ]),
+      section(L('フック', 'Hooks'), [
+        ...(a.hooks || []).map((k, i) => h('div.line',
+          h('div.lbl', h('div', HOOK_EVENT[k.event](), k.event !== 'stop' && k.tools && k.tools !== '*' ? h('span.badge', k.tools) : null),
+            h('div.mono.caption', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, k.command)),
+          toggle(k.enabled, (v) => setConfig((c) => (c.agent.hooks[i].enabled = v))),
+          h('button.link-btn', { title: L('直す', 'Edit'), onclick: () => hookDialog(i) }, icon('pencil')),
+          h('button.link-btn', { title: L('消す', 'Delete'), onclick: () => setConfig((c) => c.agent.hooks.splice(i, 1)) }, icon('trash')))),
+        h('div.line', { style: { justifyContent: 'flex-end' } }, h('button.btn', { onclick: () => hookDialog(-1) }, L('フックを足す…', 'Add hook…'))),
+        note(L('フックは、道具を使う前・後や返事のあとに、あなたが決めた PowerShell のコマンドを囲いなしで動かします。何が起きたかは標準入力に JSON で渡します。道具の前のフックが終了コード 2 で終わると、その道具は使わず、標準エラーの文を AI に伝えます。', 'Hooks run your own PowerShell commands, outside the sandbox, before or after a tool or when a reply ends. Details arrive as JSON on standard input. If a before-tool hook exits with code 2, the tool is not used and its standard error is told to the AI.')),
+      ]),
     ];
   },
 
@@ -748,6 +758,37 @@ function mcpDialog(i) {
   };
   alertBox(i >= 0 ? L('MCP を直す', 'Edit MCP server') : L('MCP を足す', 'Add MCP server'), null, [
     { label: i >= 0 ? L('保存', 'Save') : L('足す', 'Add'), primary: true, run: save },
+    { label: L('やめる', 'Cancel'), cancel: true },
+  ], box);
+}
+
+const HOOK_EVENT = {
+  beforeTool: () => L('道具を使う前', 'Before a tool'),
+  afterTool: () => L('道具を使った後', 'After a tool'),
+  stop: () => L('返事が終わったとき', 'When a reply ends'),
+};
+
+/** フックを足す・直す（i が -1 なら足す） */
+function hookDialog(i) {
+  const old = i >= 0 ? S.config.agent.hooks[i] : { event: 'beforeTool', tools: '', command: '', enabled: true };
+  let event = old.event;
+  const tools = h('input', { type: 'text', value: old.tools, placeholder: L('対象の道具（空ならすべて。例：write_file, run_command, github_*）', 'Tools (empty = all; e.g. write_file, run_command, github_*)'), spellcheck: false });
+  const command = h('textarea.field.mono', { value: old.command, spellcheck: false, style: { minHeight: '90px' },
+    placeholder: "$j = [Console]::In.ReadToEnd() | ConvertFrom-Json\nif ($j.arguments.command -match 'Remove-Item') { [Console]::Error.Write('削除は使わないで'); exit 2 }" });
+  const toolsRow = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } }, tools);
+  const show = () => (toolsRow.style.display = event === 'stop' ? 'none' : 'flex');
+  const ev = select(event, Object.keys(HOOK_EVENT).map((k) => [k, HOOK_EVENT[k]()]), (v) => { event = v; show(); });
+  show();
+  const names = (S.tools || []).map((t) => t.name).join(', ');
+  const box = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', width: '460px', textAlign: 'left' } }, ev, toolsRow,
+    h('div.caption', L('PowerShell のコマンド', 'PowerShell command')), command,
+    h('div.caption', L('道具の名前：', 'Tool names: ') + names));
+  alertBox(i >= 0 ? L('フックを直す', 'Edit hook') : L('フックを足す', 'Add hook'), null, [
+    { label: i >= 0 ? L('保存', 'Save') : L('足す', 'Add'), primary: true, run: () => {
+      if (!command.value.trim()) return;
+      const entry = { event, tools: tools.value.trim(), command: command.value, enabled: old.enabled !== false };
+      setConfig((c) => (i >= 0 ? (c.agent.hooks[i] = entry) : c.agent.hooks.push(entry)));
+    } },
     { label: L('やめる', 'Cancel'), cancel: true },
   ], box);
 }

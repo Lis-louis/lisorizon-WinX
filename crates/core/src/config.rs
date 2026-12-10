@@ -210,10 +210,12 @@ pub struct Agent {
     pub mcp: Vec<MCPServer>,
     /// スキルごとのオン・オフ（書かれていないスキルはオン）
     pub skills: BTreeMap<String, bool>,
+    /// フック（道具の前・後、返事のあとに動かすコマンド）
+    pub hooks: Vec<crate::hooks::Hook>,
 }
 impl Default for Agent {
     fn default() -> Self {
-        Agent { tools: true, approval: ApprovalMode::Ask, enabled: BTreeMap::new(), folders: vec![], command_network: false, command_timeout: 120, max_steps: 20, mcp: vec![], skills: BTreeMap::new() }
+        Agent { tools: true, approval: ApprovalMode::Ask, enabled: BTreeMap::new(), folders: vec![], command_network: false, command_timeout: 120, max_steps: 20, mcp: vec![], skills: BTreeMap::new(), hooks: vec![] }
     }
 }
 
@@ -343,9 +345,11 @@ impl AppConfig {
             "agent" => {
                 let mcp = std::mem::take(&mut self.agent.mcp);
                 let folders = std::mem::take(&mut self.agent.folders);
+                let hooks = std::mem::take(&mut self.agent.hooks);
                 self.agent = d.agent;
                 self.agent.mcp = mcp;
                 self.agent.folders = folders;
+                self.agent.hooks = hooks;
             }
             "web" => {
                 let key = std::mem::take(&mut self.web.brave_key);

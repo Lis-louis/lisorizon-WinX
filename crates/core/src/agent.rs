@@ -4,6 +4,7 @@ use crate::config::{AppConfig, ApprovalMode};
 use crate::context::{TaskKind, UNKNOWN};
 use crate::conversation::{AttachmentKind, Conversation, ConversationMode, MemoryStore, StoredMessage, ToolStatus, ToolUse};
 use crate::error::{APIError, Cancelled};
+use crate::hooks::{self, HookEvent};
 use crate::lang::say;
 use crate::openai::FunctionCall;
 use async_trait::async_trait;
@@ -373,10 +374,12 @@ impl AgentRunner {
                 self.emit(&mut c, AgentEvent::ToolCalls(calls.clone())).await;
             }
             if calls.is_empty() {
+                self.run_stop_hooks(&c).await;
                 return Ok(c);
             }
+            let conv = c.id.to_string();
             for call in &calls {
-                let result = self.use_tool(call, approval).await;
+                let result = self.use_tool(call, approval, &conv).await;
                 self.emit(&mut c, AgentEvent::Append(result)).await;
             }
             if step == max_steps - 1 {
@@ -388,7 +391,18 @@ impl AgentRunner {
     }
 
     /// 道具を 1 回使い、結果の発言を返す
-    async fn use_tool(&mut self, call: &FunctionCall, approval: ApprovalMode) -> StoredMessage {
+    /// 返事が終わったときのフック
+    async fn run_stop_hooks(&self, c: &Conversation) {
+        let hooks = &self.config().agent.hooks;
+        if !hooks.iter().any(|h| h.matches(HookEvent::Stop, "")) {
+            return;
+        }
+        let last = c.messages.iter().rev().find(|m| m.role == "assistant").map(|m| m.text.as_str());
+        let p = hooks::payload(HookEvent::Stop, "", &Value::Null, last, &c.id.to_string(), self.context.workspace.as_deref());
+        hooks::run(hooks, HookEvent::Stop, "", p, self.context.workspace.as_deref()).await;
+    }
+
+    async fn use_tool(&mut self, call: &FunctionCall, approval: ApprovalMode, conv: &str) -> StoredMessage {
         let reply = |text: String, status: ToolStatus, summary: String, diff: Option<String>| {
             let mut m = StoredMessage::new("tool", clip(&text));
             m.tool_call_id = Some(call.id.clone());
@@ -401,6 +415,14 @@ impl AgentRunner {
         };
         let args: Value = serde_json::from_str(&call.arguments).ok().filter(Value::is_object).unwrap_or_else(|| Value::Object(Map::new()));
         let summary = tool.summary(&args);
+        let hooks = self.config().agent.hooks.clone();
+        let cwd = self.context.workspace.clone();
+        if hooks.iter().any(|h| h.matches(HookEvent::BeforeTool, &call.name)) {
+            let p = hooks::payload(HookEvent::BeforeTool, &call.name, &args, None, conv, cwd.as_deref());
+            if let Some(why) = hooks::run(&hooks, HookEvent::BeforeTool, &call.name, p, cwd.as_deref()).await.blocked {
+                return reply(format!("NOT DONE: a hook set by the user blocked this action: {why}"), ToolStatus::Denied, summary, None);
+            }
+        }
         if needs_approval(tool.spec().risk, approval) && !self.allowed.contains(&call.name) {
             self.host.handle(AgentEvent::Status(AgentStatus::WaitingApproval)).await;
             let detail = tool.preview(&args, &self.context).await;
@@ -421,10 +443,17 @@ impl AgentRunner {
             }
         }
         self.host.handle(AgentEvent::Status(AgentStatus::RunningTool(summary.clone()))).await;
-        match tool.run(&args, &self.context).await {
-            Ok(out) => reply(if out.text.is_empty() { "(done)".into() } else { out.text }, ToolStatus::Done, summary, out.diff),
-            Err(e) => reply(format!("Error: {e}"), ToolStatus::Failed, summary, None),
+        let (mut text, status, diff) = match tool.run(&args, &self.context).await {
+            Ok(out) => (if out.text.is_empty() { "(done)".into() } else { out.text }, ToolStatus::Done, out.diff),
+            Err(e) => (format!("Error: {e}"), ToolStatus::Failed, None),
+        };
+        if hooks.iter().any(|h| h.matches(HookEvent::AfterTool, &call.name)) {
+            let p = hooks::payload(HookEvent::AfterTool, &call.name, &args, Some(&text), conv, cwd.as_deref());
+            for f in hooks::run(&hooks, HookEvent::AfterTool, &call.name, p, cwd.as_deref()).await.feedback {
+                text += &format!("\n\n[Hook] {f}");
+            }
         }
+        reply(text, status, summary, diff)
     }
 
     // MARK: 入力を作る
