@@ -331,3 +331,17 @@ body.generating .msg-actions { visibility: hidden; }
 .project-bar { display: flex; align-items: center; gap: 4px; padding: 6px 6px 8px; font-weight: 600; }
 .project-bar .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-bar .i.back { transform: rotate(180deg); }
+
+/* コードの箱・表・番号つきの行 */
+.md .code { background: var(--quaternary); border-radius: 8px; margin: 4px 0; overflow: hidden; white-space: normal; }
+.md .code-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px 0; font-size: 11px; color: var(--secondary); min-height: 22px; }
+.md .code-copy { border: 0; background: transparent; color: var(--secondary); font-size: 11px; padding: 2px 6px; border-radius: 5px; }
+.md .code-copy:hover { background: var(--hover); color: var(--text); }
+.md .code pre { margin: 0; background: transparent; padding: 4px 12px 10px; }
+.md .li { color: var(--secondary); }
+.md .li.num { font-variant-numeric: tabular-nums; }
+.md table { display: block; overflow-x: auto; max-width: 100%; }
+.md th { background: var(--quaternary); font-weight: 600; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
+.tk-k { color: #a626a4; } .tk-s { color: #50a14f; } .tk-n { color: #986801; } .tk-c { color: #8a8f98; font-style: italic; }
+@media (prefers-color-scheme: dark) { .tk-k { color: #c678dd; } .tk-s { color: #98c379; } .tk-n { color: #d19a66; } .tk-c { color: #7f848e; } }

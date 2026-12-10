@@ -229,27 +229,84 @@ function inlineMd(s) {
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
 }
 
+// コードの色分け（軽いもの：コメント・文字列・数・よく使う言葉だけ）
+const KEYWORDS = new Set(('as async await break case catch class const continue def default del do elif else enum export extends false fn for from func function if impl import in interface let loop match mod mut new nil None null package pass private protected pub public raise return self Self static struct super switch this throw true True False try type typeof use var void while with yield param foreach echo').split(' '));
+function highlight(code, lang) {
+  const l = (lang || '').toLowerCase();
+  const hashComments = /^(py|python|sh|bash|zsh|ps1|powershell|pwsh|rb|ruby|yaml|yml|toml|r|perl|dockerfile|make|ini|conf)$/.test(l);
+  const re = hashComments
+    ? /(#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(\b\d[\d_.]*\b)|([A-Za-z_][\w]*)/g
+    : /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\b\d[\d_.]*\b)|([A-Za-z_][\w]*)/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(code))) {
+    out += esc(code.slice(last, m.index));
+    const t = esc(m[0]);
+    if (m[1]) out += `<span class="tk-c">${t}</span>`;
+    else if (m[2]) out += `<span class="tk-s">${t}</span>`;
+    else if (m[3]) out += `<span class="tk-n">${t}</span>`;
+    else out += KEYWORDS.has(m[4]) ? `<span class="tk-k">${t}</span>` : t;
+    last = re.lastIndex;
+  }
+  return out + esc(code.slice(last));
+}
+
+function codeBlock(code, lang) {
+  const label = esc((lang || '').trim().split(/\s/)[0] || '');
+  return `<div class="code"><div class="code-head"><span>${label}</span><button class="code-copy" data-copy>${esc(L('コピー', 'Copy'))}</button></div>` +
+    `<pre><code>${highlight(code.replace(/\n$/, ''), label)}</code></pre></div>`;
+}
+
+/** 表の 1 行を升に分ける */
+function cells(l) {
+  return l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+}
+
+function mdBlock(p) {
+  const lines = esc(p).split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    // 表：| a | b | の次に |---|---|
+    if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
+      const head = cells(l);
+      const align = cells(lines[i + 1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''));
+      let html = '<table><thead><tr>' + head.map((c, j) => `<th${align[j] ? ` style="text-align:${align[j]}"` : ''}>${inlineMd(c)}</th>`).join('') + '</tr></thead><tbody>';
+      i += 2;
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+        html += '<tr>' + cells(lines[i]).map((c, j) => `<td${align[j] ? ` style="text-align:${align[j]}"` : ''}>${inlineMd(c)}</td>`).join('') + '</tr>';
+        i++;
+      }
+      i--;
+      out.push(html + '</tbody></table>');
+      continue;
+    }
+    let m;
+    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) out.push(`<h${Math.min(4, m[1].length)}>${inlineMd(m[2])}</h${Math.min(4, m[1].length)}>`);
+    else if ((m = l.match(/^&gt;\s?(.*)$/))) out.push(`<blockquote>${inlineMd(m[1])}</blockquote>`);
+    else if ((m = l.match(/^(\s*)[-*+]\s+\[( |x|X)\]\s+(.*)$/))) out.push(`${m[1]}<span class="li">${m[2] === ' ' ? '☐' : '☑'}</span> ${inlineMd(m[3])}`);
+    else if ((m = l.match(/^(\s*)[-*+]\s+(.*)$/))) out.push(`${m[1]}<span class="li">•</span> ${inlineMd(m[2])}`);
+    else if ((m = l.match(/^(\s*)(\d+)[.)]\s+(.*)$/))) out.push(`${m[1]}<span class="li num">${m[2]}.</span> ${inlineMd(m[3])}`);
+    else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l)) out.push('<hr>');
+    else out.push(inlineMd(l));
+  }
+  return out.join('\n');
+}
+
 function markdown(text) {
   const out = [];
-  const parts = String(text).split(/^```[^\n]*\n?/m);
-  // 偶数番目はふつうの文、奇数番目はコード
-  parts.forEach((p, i) => {
-    if (i % 2 === 1) {
-      out.push('<pre><code>' + esc(p.replace(/\n$/, '')) + '</code></pre>');
-      return;
-    }
-    const lines = esc(p).split('\n').map((l) => {
-      let m;
-      if ((m = l.match(/^(#{1,4})\s+(.*)$/))) return `<h${m[1].length}>${inlineMd(m[2])}</h${m[1].length}>`;
-      if ((m = l.match(/^&gt;\s?(.*)$/))) return `<blockquote>${inlineMd(m[1])}</blockquote>`;
-      if ((m = l.match(/^(\s*)[-*]\s+(.*)$/))) return `${m[1]}• ${inlineMd(m[2])}`;
-      if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) return '<hr>';
-      return inlineMd(l);
-    });
-    out.push(lines.join('\n'));
-  });
-  // コードの前後の余分な改行を詰める
-  return out.join('').replace(/\n?(<pre>)/g, '$1').replace(/(<\/pre>)\n?/g, '$1');
+  // ```lang ～ ``` を取り出す（閉じていなければ最後までコード）
+  const re = /^```([^\n]*)\n([\s\S]*?)(?:^```[ \t]*$|(?![\s\S]))/gm;
+  const src = String(text);
+  let last = 0, m;
+  while ((m = re.exec(src))) {
+    out.push(mdBlock(src.slice(last, m.index)));
+    out.push(codeBlock(m[2], m[1]));
+    last = re.lastIndex;
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  out.push(mdBlock(src.slice(last)));
+  // 箱の前後の余分な改行を詰める
+  return out.join('').replace(/\n?(<div class="code">|<table>|<hr>)/g, '$1').replace(/(<\/div><\/div>|<\/table>|<hr>)\n?/g, '$1').replace(/(<\/pre><\/div>)\n?/g, '$1');
 }
 
 function mdEl(text, cls = '') {
@@ -258,6 +315,13 @@ function mdEl(text, cls = '') {
   el.addEventListener('click', (e) => {
     const a = e.target.closest('a[data-href]');
     if (a) invoke('open_link', { url: a.dataset.href });
+    const b = e.target.closest('[data-copy]');
+    if (b) {
+      const code = b.closest('.code').querySelector('code').textContent;
+      invoke('copy_text', { text: code });
+      b.textContent = L('コピーしました', 'Copied');
+      setTimeout(() => (b.textContent = L('コピー', 'Copy')), 1200);
+    }
   });
   return el;
 }
