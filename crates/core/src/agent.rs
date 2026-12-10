@@ -114,6 +114,8 @@ pub struct ToolContext {
     pub skills: Vec<crate::skills::Skill>,
     /// ファイルを変える前の控え（あれば）
     pub checkpoint: Option<Arc<crate::checkpoint::Recorder>>,
+    /// 会話の入っているプロジェクト
+    pub project: Option<crate::project::Project>,
 }
 
 impl ToolContext {
@@ -504,6 +506,9 @@ impl AgentRunner {
         let mine = self.config().chat.instructions.trim();
         if !mine.is_empty() {
             s += &format!("\n\nThe user's instructions:\n{mine}");
+        }
+        if let Some(p) = &self.context.project {
+            s += &p.prompt();
         }
         if self.config().chat.memory {
             if let Some(items) = self.context.memory.as_ref().map(|m| m.items()).filter(|i| !i.is_empty()) {

@@ -164,6 +164,7 @@ impl Session {
         if let Some(a) = self.conversation.approval {
             cfg.agent.approval = a;
         }
+        let c_project = self.conversation.project.and_then(|id| cfg.projects.iter().find(|p| p.id == id).cloned());
         let workspace = self.conversation.workspace.as_ref().map(PathBuf::from);
         let skills = lisorizon_core::skills::enabled(&cfg, if self.conversation.mode == ConversationMode::Work { workspace.as_deref() } else { None });
         ToolContext {
@@ -174,6 +175,7 @@ impl Session {
             config: cfg,
             skills,
             checkpoint: None,
+            project: c_project,
         }
     }
 

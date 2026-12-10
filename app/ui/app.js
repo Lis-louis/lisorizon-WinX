@@ -86,12 +86,29 @@ function groups(list) {
 
 let listKey = '';
 function renderSidebar() {
-  const key = JSON.stringify([S.conversations, C && C.id, S.generating, S.query, LANG]);
+  const key = JSON.stringify([S.conversations, C && C.id, S.generating, S.query, LANG, S.project, S.config.projects]);
   if (key === listKey) return;
   listKey = key;
   const list = $('list');
   list.classList.toggle('disabled', S.generating);
   list.replaceChildren();
+  const projects = S.config.projects || [];
+  const current = S.project && projects.find((p) => p.id === S.project);
+  if (current) {
+    list.append(h('div.project-bar',
+      h('button.link-btn', { title: L('すべての会話に戻る', 'Back to all chats'), onclick: () => invoke('select_project', { id: null }) }, icon('chevron-right', 'back')),
+      h('span.name', current.name),
+      h('button.link-btn', { title: L('プロジェクトを直す', 'Edit project'), onclick: () => projectDialog(current) }, icon('pencil'))));
+  } else {
+    list.append(h('div.group.with-btn', L('プロジェクト', 'Projects'), h('button.link-btn', { title: L('新しいプロジェクト', 'New project'), onclick: () => projectDialog(null) }, icon('plus'))));
+    for (const p of projects) {
+      list.append(h('div.row', { onclick: () => invoke('select_project', { id: p.id }), oncontextmenu: (e) => contextMenu(e, [
+        { label: L('直す…', 'Edit…'), run: () => projectDialog(p) },
+        '-',
+        { label: L('消す（会話は残ります）', 'Delete (chats are kept)'), danger: true, run: () => invoke('delete_project', { id: p.id }) },
+      ]) }, icon('stack'), h('span', p.name)));
+    }
+  }
   if (!S.conversations.length) {
     list.append(h('div.empty', S.query ? L('見つかりませんでした', 'No Results') : L('会話はまだありません', 'No Chats Yet')));
   }
@@ -102,6 +119,9 @@ function renderSidebar() {
         'div.row' + (C && c.id === C.id ? '.on' : ''),
         { onclick: () => invoke('open_conversation', { id: c.id }), oncontextmenu: (e) => contextMenu(e, [
           { label: L('名前を変える…', 'Rename…'), run: () => rename(c) },
+          ...(projects.length ? ['-', { header: L('プロジェクトに入れる', 'Move to project') },
+            ...projects.map((p) => ({ label: p.name, on: c.project === p.id, run: () => invoke('move_to_project', { conversation: c.id, project: p.id }) })),
+            c.project ? { label: L('プロジェクトから出す', 'Remove from project'), run: () => invoke('move_to_project', { conversation: c.id, project: null }) } : null] : []),
           '-',
           { label: L('消す', 'Delete'), danger: true, run: () => invoke('delete_conversation', { id: c.id }) },
         ]) },
@@ -167,7 +187,8 @@ function renderFooter() {
 function renderHeader() {
   if (!C) return;
   $('title').textContent = C.title || (isWork() ? L('新しい作業', 'New Work Session') : L('新しい会話', 'New Chat'));
-  $('subtitle').textContent = isWork() ? (C.workspace ? tilde(C.workspace) : L('作業フォルダが決まっていません', 'No work folder')) : '';
+  const proj = C.project && S && (S.config.projects || []).find((p) => p.id === C.project);
+  $('subtitle').textContent = [proj ? proj.name : null, isWork() ? (C.workspace ? tilde(C.workspace) : L('作業フォルダが決まっていません', 'No work folder')) : null].filter(Boolean).join(' · ');
   document.title = 'lisorizon-winX';
 }
 
@@ -836,3 +857,39 @@ function splash() {
   // 窓を出して始めたときは、起動画面を出す（窓を出さずに始めたときは、開いたときに出す）
   if (await T.window.getCurrentWindow().isVisible()) splash();
 })();
+
+// MARK: プロジェクト
+
+/** プロジェクトを作る・直す（p が null なら作る） */
+function projectDialog(p) {
+  const draft = p ? structuredClone(p) : { id: crypto.randomUUID(), name: '', instructions: '', files: [], model: null };
+  const name = h('input', { type: 'text', value: draft.name, placeholder: L('名前（例：論文・家計・仕事）', 'Name (e.g. Thesis, Budget, Work)') });
+  const instr = h('textarea.field', { value: draft.instructions, placeholder: L('このプロジェクトの会話で、いつも AI に渡す指示', 'Instructions the AI always gets in this project'), style: { minHeight: '90px' } });
+  const files = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } });
+  const drawFiles = () => files.replaceChildren(
+    draft.files.map((f, i) => h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' } }, icon('doc'), h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: f }, tilde(f)),
+      h('button.link-btn', { title: L('外す', 'Remove'), onclick: () => { draft.files.splice(i, 1); drawFiles(); } }, icon('minus')))),
+    h('button.btn', { style: { alignSelf: 'flex-start' }, onclick: async () => {
+      const picked = await chooseFiles();
+      for (const f of picked) if (!draft.files.includes(f)) draft.files.push(f);
+      drawFiles();
+    } }, L('資料を足す…', 'Add files…')));
+  drawFiles();
+  const names = [...new Set([...S.loaded.map((m) => m.name), ...S.models.map((m) => m.name)])];
+  const model = select(draft.model || '', [['', L('指定しない', 'No preference')], ...names.map((n) => [n, n])], (v) => (draft.model = v || null));
+  const box = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', width: '420px', textAlign: 'left' } },
+    name, instr,
+    h('div.caption', L('資料（文・PDF）。中身をこのプロジェクトの会話で AI に渡します。', 'Reference files (text, PDF). Their text is given to the AI in this project’s chats.')), files,
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } }, h('span.caption', L('モデル', 'Model')), model),
+    h('div.caption', L('モデルは、読み込んであるときに、新しい会話で使います。', 'The model is used for new chats when it is loaded.')));
+  alertBox(p ? L('プロジェクトを直す', 'Edit project') : L('新しいプロジェクト', 'New project'), null, [
+    { label: p ? L('保存', 'Save') : L('作る', 'Create'), primary: true, run: () => {
+      draft.name = name.value.trim();
+      draft.instructions = instr.value;
+      if (!draft.name) return;
+      invoke('save_project', { project: draft });
+      if (!p) setTimeout(() => invoke('select_project', { id: draft.id }), 50);
+    } },
+    { label: L('やめる', 'Cancel'), cancel: true },
+  ], box);
+}

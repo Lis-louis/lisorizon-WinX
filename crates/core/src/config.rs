@@ -289,6 +289,8 @@ pub struct AppConfig {
     pub memory: crate::memory_reclaim::Settings,
     /// 名前で切り替える設定のまとまり（CLI の --profile）
     pub profiles: BTreeMap<String, Profile>,
+    /// プロジェクト（会話のまとまり）
+    pub projects: Vec<crate::project::Project>,
 }
 
 /// 選べる値の外（approval に "whatever" など）は、読めなくても標準に戻す

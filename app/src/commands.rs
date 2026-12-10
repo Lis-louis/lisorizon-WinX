@@ -109,6 +109,25 @@ pub fn compact(app: S) {
     app.inner().compact_now();
 }
 
+// プロジェクト
+
+#[tauri::command]
+pub fn select_project(app: S, id: Option<Uuid>) {
+    app.inner().select_project(id);
+}
+#[tauri::command]
+pub fn save_project(app: S, project: lisorizon_core::project::Project) {
+    app.inner().save_project(project);
+}
+#[tauri::command]
+pub fn delete_project(app: S, id: Uuid) {
+    app.inner().delete_project(id);
+}
+#[tauri::command]
+pub fn move_to_project(app: S, conversation: Uuid, project: Option<Uuid>) {
+    app.move_to_project(conversation, project);
+}
+
 // スキル
 
 #[tauri::command]

@@ -14,6 +14,7 @@ pub mod lang;
 pub mod memory_guard;
 pub mod memory_reclaim;
 pub mod openai;
+pub mod project;
 pub mod protection;
 pub mod recommend;
 pub mod sandbox;

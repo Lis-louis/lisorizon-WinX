@@ -323,3 +323,11 @@ body.generating .msg-actions { visibility: hidden; }
 .plan-row.done .box { background: var(--green); border-color: var(--green); color: #fff; }
 .plan-row.doing .box { border-color: var(--accent); color: var(--accent); }
 .plan-row.doing span:last-child { font-weight: 600; }
+
+/* プロジェクト */
+.group.with-btn { display: flex; align-items: center; justify-content: space-between; }
+.group.with-btn .link-btn { padding: 0 2px; }
+.group.with-btn .i { width: 13px; height: 13px; }
+.project-bar { display: flex; align-items: center; gap: 4px; padding: 6px 6px 8px; font-weight: 600; }
+.project-bar .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-bar .i.back { transform: rotate(180deg); }

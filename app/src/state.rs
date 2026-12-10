@@ -101,6 +101,8 @@ pub struct Ui {
     pub skills: Vec<lisorizon_core::skills::Skill>,
     /// いまの会話で、ファイルの変更の控えがある頼み（発言の id）
     pub checkpoints: Vec<Uuid>,
+    /// 左の欄で選んでいるプロジェクト（None はすべての会話）
+    pub project: Option<Uuid>,
     pub update: Option<Release>,
     pub checking_update: bool,
     /// 取ってきて確かめた、新しい版のインストーラー
@@ -203,6 +205,7 @@ impl App {
             mcp_problems: HashMap::new(),
             skills: lisorizon_core::skills::scan(None),
             checkpoints: vec![],
+            project: None,
             update: None,
             checking_update: false,
             update_ready: None,
@@ -823,7 +826,104 @@ impl App {
 
     pub fn reload_list(&self) {
         let mut ui = self.ui.lock();
-        ui.conversations = self.store.list(&ui.query.clone());
+        let mut list = self.store.list(&ui.query.clone());
+        if let Some(p) = ui.project {
+            list.retain(|h| h.project == Some(p));
+        }
+        ui.conversations = list;
+    }
+
+    // MARK: プロジェクト
+
+    /// 左の欄でプロジェクトを選ぶ（None ですべての会話に戻る）。新しい会話もそこに入れる
+    pub fn select_project(self: &Arc<Self>, id: Option<Uuid>) {
+        {
+            let mut ui = self.ui.lock();
+            if id.is_some_and(|i| !ui.config.projects.iter().any(|p| p.id == i)) {
+                return;
+            }
+            ui.project = id;
+        }
+        self.reload_list();
+        let (empty, generating, mode, workspace) = {
+            let ui = self.ui.lock();
+            (ui.current.messages.is_empty(), ui.generating, ui.current.mode, ui.current.workspace.clone())
+        };
+        // 何も書いていない会話なら、そのプロジェクトの新しい会話にする
+        if empty && !generating {
+            self.new_conversation(mode, workspace);
+        } else {
+            self.emit_state();
+        }
+    }
+
+    pub fn save_project(self: &Arc<Self>, p: lisorizon_core::project::Project) {
+        if p.name.trim().is_empty() {
+            return;
+        }
+        let mut cfg = self.ui.lock().config.clone();
+        match cfg.projects.iter_mut().find(|x| x.id == p.id) {
+            Some(x) => *x = p,
+            None => cfg.projects.push(p),
+        }
+        self.set_config(cfg);
+    }
+
+    /// プロジェクトを消す（会話は残して、どのプロジェクトにも入っていないものにする）
+    pub fn delete_project(self: &Arc<Self>, id: Uuid) {
+        let mut cfg = self.ui.lock().config.clone();
+        cfg.projects.retain(|p| p.id != id);
+        for h in self.store.list("") {
+            if h.project == Some(id) {
+                if let Some(mut c) = self.store.load(&h.id) {
+                    c.project = None;
+                    let _ = self.store.save(&c);
+                }
+            }
+        }
+        {
+            let mut ui = self.ui.lock();
+            if ui.current.project == Some(id) {
+                ui.current.project = None;
+            }
+            if ui.project == Some(id) {
+                ui.project = None;
+            }
+        }
+        self.set_config(cfg);
+        self.reload_list();
+        self.emit_current();
+        self.emit_state();
+    }
+
+    /// 会話をプロジェクトに入れる・出す
+    pub fn move_to_project(&self, conv: Uuid, project: Option<Uuid>) {
+        let current = {
+            let mut ui = self.ui.lock();
+            if ui.current.id == conv {
+                if ui.generating {
+                    return;
+                }
+                ui.current.project = project;
+                Some(ui.current.clone())
+            } else {
+                None
+            }
+        };
+        match current {
+            Some(c) => {
+                self.save(&c);
+                self.emit_current();
+            }
+            None => {
+                if let Some(mut c) = self.store.load(&conv) {
+                    c.project = project;
+                    let _ = self.store.save(&c);
+                }
+            }
+        }
+        self.reload_list();
+        self.emit_state();
     }
 
     pub fn set_query(&self, q: &str) {
@@ -840,6 +940,13 @@ impl App {
                 return;
             }
             ui.current = Conversation::new(mode, ui.chat_model.clone(), workspace);
+            ui.current.project = ui.project;
+            // プロジェクトで決めたモデルが読み込んであれば、それにする
+            let wanted = ui.project.and_then(|id| ui.config.projects.iter().find(|p| p.id == id)).and_then(|p| p.model.clone());
+            if let Some(m) = wanted.filter(|m| ui.loaded.iter().any(|l| &l.name == m && !l.loading)) {
+                ui.chat_model = Some(m.clone());
+                ui.current.model = Some(m);
+            }
             ui.usage = None;
             ui.attachments.clear();
         }
@@ -1168,6 +1275,7 @@ impl App {
         if let Some(a) = c.approval {
             cfg.agent.approval = a;
         }
+        let c_project = c.project.and_then(|id| cfg.projects.iter().find(|p| p.id == id).cloned());
         let workspace = c.workspace.as_ref().map(PathBuf::from);
         let skills = lisorizon_core::skills::enabled(&cfg, if c.mode == ConversationMode::Work { workspace.as_deref() } else { None });
         ToolContext {
@@ -1178,6 +1286,7 @@ impl App {
             config: cfg,
             skills,
             checkpoint: None,
+            project: c_project,
         }
     }
 
@@ -1664,6 +1773,7 @@ impl App {
                 "memoryItems": ui.memory_items,
                 "mcpProblems": ui.mcp_problems,
                 "checkpoints": ui.checkpoints,
+                "project": ui.project,
                 "skills": ui.skills.iter().map(|k| json!({
                     "name": k.name, "description": k.description, "source": k.source, "hasScripts": k.has_scripts,
                     "enabled": ui.config.agent.skills.get(&k.name).copied().unwrap_or(true), "dir": k.dir,

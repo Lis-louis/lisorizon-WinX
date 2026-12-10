@@ -151,6 +151,9 @@ pub struct Conversation {
     /// 縮めた部分の要約
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// 入っているプロジェクト
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Uuid>,
     #[serde(default)]
     pub messages: Vec<StoredMessage>,
 }
@@ -164,7 +167,7 @@ impl Default for Conversation {
 impl Conversation {
     pub fn new(mode: ConversationMode, model: Option<String>, workspace: Option<String>) -> Self {
         let now = Utc::now();
-        Conversation { id: Uuid::new_v4(), title: String::new(), created: now, updated: now, model, mode, workspace, tools: None, approval: None, summary: None, messages: vec![] }
+        Conversation { id: Uuid::new_v4(), title: String::new(), created: now, updated: now, model, mode, workspace, tools: None, approval: None, summary: None, project: None, messages: vec![] }
     }
 
     /// 最初の発言から題を作る
@@ -181,6 +184,8 @@ pub struct ConversationHeader {
     pub title: String,
     pub updated: DateTime<Utc>,
     pub mode: ConversationMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Uuid>,
 }
 
 /// 会話を 1 つずつ JSON のファイルにして保存する
@@ -236,7 +241,7 @@ impl ConversationStore {
             if !q.is_empty() && !c.title.to_lowercase().contains(&q) && !c.messages.iter().any(|m| m.text.to_lowercase().contains(&q)) {
                 continue;
             }
-            out.push(ConversationHeader { id: c.id, title: c.title, updated: c.updated, mode: c.mode });
+            out.push(ConversationHeader { id: c.id, title: c.title, updated: c.updated, mode: c.mode, project: c.project });
         }
         out.sort_by(|a, b| b.updated.cmp(&a.updated));
         out
