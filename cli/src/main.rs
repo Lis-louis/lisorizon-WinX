@@ -368,6 +368,7 @@ async fn slash(text: &str, s: &mut Session) -> R<bool> {
                 send(s, StoredMessage::user(q, vec![a])).await;
             }
         }
+        "/undo" => s.undo(),
         "/skills" => {
             let list = s.context().skills;
             if list.is_empty() {
@@ -730,6 +731,7 @@ fn slash_help() -> String {
 /resume id        会話を再開する
 /memory           覚えていること
 /skills           スキルの一覧（/名前 で使う）
+/undo             最後の頼みでのファイルの変更を戻す
 /status           保護とモデルの様子
 /quit             終わる",
         "/new              start a new conversation
@@ -744,6 +746,7 @@ fn slash_help() -> String {
 /resume ID        resume a conversation
 /memory           saved memory
 /skills           list skills (use one with /NAME)
+/undo             undo file changes from the last request
 /status           protection and model status
 /quit             quit",
     )

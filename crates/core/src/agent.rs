@@ -112,6 +112,8 @@ pub struct ToolContext {
     pub memory: Option<Arc<MemoryStore>>,
     /// 使えるスキル
     pub skills: Vec<crate::skills::Skill>,
+    /// ファイルを変える前の控え（あれば）
+    pub checkpoint: Option<Arc<crate::checkpoint::Recorder>>,
 }
 
 impl ToolContext {

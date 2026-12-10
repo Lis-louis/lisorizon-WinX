@@ -4,6 +4,7 @@ use crate::login;
 use async_trait::async_trait;
 use lisorizon_core::access::APIKey;
 use lisorizon_core::agent::{AgentEvent, AgentHost, AgentRunner, AgentStatus, ApprovalDecision, ApprovalRequest, ToolContext};
+use lisorizon_core::checkpoint;
 use lisorizon_core::config::{self, paths, AppConfig};
 use lisorizon_core::context::TaskKind;
 use lisorizon_core::conversation::{attachments, Attachment, Conversation, ConversationHeader, ConversationMode, ConversationStore, MemoryItem, MemoryStore, StoredMessage};
@@ -98,6 +99,8 @@ pub struct Ui {
     pub mcp_problems: HashMap<String, String>,
     /// 見つかったスキル（利用者のものと、いまの作業フォルダのもの）
     pub skills: Vec<lisorizon_core::skills::Skill>,
+    /// いまの会話で、ファイルの変更の控えがある頼み（発言の id）
+    pub checkpoints: Vec<Uuid>,
     pub update: Option<Release>,
     pub checking_update: bool,
     /// 取ってきて確かめた、新しい版のインストーラー
@@ -199,6 +202,7 @@ impl App {
             memory_items: memory.items(),
             mcp_problems: HashMap::new(),
             skills: lisorizon_core::skills::scan(None),
+            checkpoints: vec![],
             update: None,
             checking_update: false,
             update_ready: None,
@@ -872,6 +876,7 @@ impl App {
                 return;
             }
             self.store.delete(&id);
+            checkpoint::delete_all(id);
             ui.allowed.remove(&id);
             if ui.current.id == id {
                 ui.current = Conversation::new(ui.current.mode, ui.chat_model.clone(), None);
@@ -996,6 +1001,94 @@ impl App {
         self.run(message);
     }
 
+    // MARK: 直して送り直す・作り直す・ファイルを戻す
+
+    /// 利用者の発言 id から後ろを消して、送り直す。text があれば直した頼みを、無ければ同じ頼みをもう一度。
+    /// restore なら、消す頼みでのファイルの変更も戻す
+    pub fn rewind(self: &Arc<Self>, id: Uuid, text: Option<String>, restore: bool) {
+        let (message, result) = {
+            let mut ui = self.ui.lock();
+            if ui.generating {
+                return;
+            }
+            let Some(i) = ui.current.messages.iter().position(|m| m.id == id && m.role == "user" && !m.compacted) else { return };
+            let conv = ui.current.id;
+            let turns: Vec<Uuid> = ui.current.messages[i..].iter().filter(|m| m.role == "user").map(|m| m.id).collect();
+            let result = if restore {
+                Some(checkpoint::restore(conv, &turns))
+            } else {
+                checkpoint::discard(conv, &turns);
+                None
+            };
+            let old = ui.current.messages[i].clone();
+            ui.current.messages.truncate(i);
+            ui.usage = None;
+            let message = match text {
+                Some(t) => {
+                    let t = t.trim();
+                    if t.is_empty() && old.attachments.is_empty() {
+                        None
+                    } else {
+                        let mut m = StoredMessage::user(t, old.attachments.clone());
+                        let ctx = self.tool_context(&ui.current, &ui.config);
+                        match lisorizon_core::skills::attach(&mut m, &ctx.skills) {
+                            Ok(true) => {}
+                            Ok(false) => m.skill = old.skill.clone(),
+                            Err(e) => ui.error = Some(e),
+                        }
+                        Some(m)
+                    }
+                }
+                None => {
+                    let mut m = old.clone();
+                    m.id = Uuid::new_v4();
+                    m.date = chrono::Utc::now();
+                    Some(m)
+                }
+            };
+            ui.checkpoints = checkpoint::turns(conv);
+            (message, result)
+        };
+        if let Some(r) = result.filter(|r| !r.failed.is_empty()) {
+            self.ui.lock().error = Some(say("戻せなかったファイルがあります：\n", "Some files could not be restored:\n") + &r.failed.join("\n"));
+        }
+        let c = self.ui.lock().current.clone();
+        self.save(&c);
+        self.emit_current();
+        match message {
+            Some(m) => self.run(m),
+            None => self.emit_state(),
+        }
+    }
+
+    /// 会話はそのままで、利用者の発言 id の頼みより前の状態にファイルを戻す
+    pub fn restore_files(&self, id: Uuid) {
+        let c = {
+            let mut ui = self.ui.lock();
+            if ui.generating {
+                return;
+            }
+            let Some(i) = ui.current.messages.iter().position(|m| m.id == id && m.role == "user") else { return };
+            let conv = ui.current.id;
+            let turns: Vec<Uuid> = ui.current.messages[i..].iter().filter(|m| m.role == "user").map(|m| m.id).collect();
+            let r = checkpoint::restore(conv, &turns);
+            if !r.failed.is_empty() {
+                ui.error = Some(say("戻せなかったファイルがあります：\n", "Some files could not be restored:\n") + &r.failed.join("\n"));
+            }
+            // AI にも分かるよう、会話に書いておく
+            let note = say(
+                &format!("（ファイルを「{}」の頼みの前の状態に戻しました。変えたファイル・フォルダ：{} 件）", Conversation::title_from(&ui.current.messages[i].text), r.changed),
+                &format!("(Files were restored to how they were before the request “{}”. Restored: {})", Conversation::title_from(&ui.current.messages[i].text), r.changed),
+            );
+            ui.current.messages.push(StoredMessage::new("assistant", note));
+            ui.checkpoints = checkpoint::turns(conv);
+            ui.current.clone()
+        };
+        self.save(&c);
+        self.emit_current();
+        self.emit_state();
+    }
+
     // MARK: スキル
 
     /// スキルを探し直す（利用者のものと、いまの作業フォルダのもの）
@@ -1005,6 +1098,10 @@ impl App {
     }
 
     fn rescan_skills(&self) {
+        {
+            let mut ui = self.ui.lock();
+            ui.checkpoints = checkpoint::turns(ui.current.id);
+        }
         let w = {
             let ui = self.ui.lock();
             if ui.current.mode == ConversationMode::Work { ui.current.workspace.clone().map(PathBuf::from) } else { None }
@@ -1080,6 +1177,7 @@ impl App {
             memory: if cfg.chat.memory { Some(self.memory.clone()) } else { None },
             config: cfg,
             skills,
+            checkpoint: None,
         }
     }
 
@@ -1161,9 +1259,11 @@ impl App {
                 }
             }
         };
-        let Some((start, cfg, ctx, use_tools, allowed)) = prepared else {
+        let Some((start, cfg, mut ctx, use_tools, allowed)) = prepared else {
             return self.emit_state();
         };
+        // ファイルを変える前の控え（この頼みの id で残す）
+        ctx.checkpoint = Some(checkpoint::Recorder::new(start.id, message.id));
         self.emit_state();
         let cancel = Arc::new(Notify::new());
         *self.cancel.lock() = Some(cancel.clone());
@@ -1210,7 +1310,13 @@ impl App {
             if let Some(c) = save {
                 app.save(&c);
             }
-            app.ui.lock().allowed.insert(start.id, runner.allowed.clone());
+            {
+                let mut ui = app.ui.lock();
+                ui.allowed.insert(start.id, runner.allowed.clone());
+                if ui.current.id == start.id {
+                    ui.checkpoints = checkpoint::turns(start.id);
+                }
+            }
             app.emit_current();
             app.finish_job();
         });
@@ -1557,6 +1663,7 @@ impl App {
                 "attachments": ui.attachments.iter().map(|a| json!({"id": a.id, "name": a.name, "kind": a.kind})).collect::<Vec<_>>(),
                 "memoryItems": ui.memory_items,
                 "mcpProblems": ui.mcp_problems,
+                "checkpoints": ui.checkpoints,
                 "skills": ui.skills.iter().map(|k| json!({
                     "name": k.name, "description": k.description, "source": k.source, "hasScripts": k.has_scripts,
                     "enabled": ui.config.agent.skills.get(&k.name).copied().unwrap_or(true), "dir": k.dir,

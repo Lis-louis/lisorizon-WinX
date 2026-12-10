@@ -296,3 +296,18 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); margin: 0
 #slash .item .caption { overflow: hidden; text-overflow: ellipsis; max-width: 340px; }
 .chip.skill .i { color: var(--accent); }
 .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--quaternary); color: var(--secondary); margin-left: 6px; vertical-align: 1px; }
+
+/* 発言の操作（コピー・直す・作り直す・ファイルを戻す） */
+.msg-actions { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+.msg-user:hover .msg-actions, .msg-reply:hover .msg-actions, .msg-reply.last .msg-actions { opacity: 1; }
+.msg-actions button { border: 0; background: transparent; padding: 4px; border-radius: 6px; color: var(--tertiary); display: flex; }
+.msg-actions button:hover { background: var(--hover); color: var(--text); }
+.msg-actions .i { width: 15px; height: 15px; }
+.msg-reply .retry, .msg-user .undo-files { display: none !important; }
+.msg-reply.last .retry, .msg-user.has-cp .undo-files { display: flex !important; }
+body.generating .msg-actions { visibility: hidden; }
+.edit-box { display: flex; flex-direction: column; gap: 8px; width: min(560px, 100%); background: var(--bubble); border-radius: 16px; padding: 10px; }
+.edit-box textarea { border: 0; background: transparent; resize: none; font: inherit; line-height: 1.55; min-height: 60px; outline: none; color: inherit; }
+.edit-box .buttons { display: flex; gap: 8px; align-items: center; }
+.edit-box label { display: flex; gap: 5px; align-items: center; font-size: 12px; color: var(--secondary); }
+.edit-box .spacer { flex: 1; }

@@ -59,6 +59,7 @@ function staticTexts() {
 }
 
 function render() {
+  refreshActions();
   renderSidebar();
   renderFooter();
   renderHeader();
@@ -263,12 +264,23 @@ function attachmentsEl(list) {
   return h('div.chips-row', list.map((a) => h('span.chip', { title: a.name }, icon(a.kind === 'image' ? 'photo' : 'doc'), h('span', a.name))));
 }
 
+function actBtn(ic, title, run, cls = '') {
+  return h('button' + cls, { title, onclick: (e) => { e.stopPropagation(); run(); } }, icon(ic));
+}
+
 function messageEl(m) {
   if (m.role === 'user') {
-    return h('div.msg-user', { 'data-id': m.id },
+    const el = h('div.msg-user', { 'data-id': m.id },
       m.skill ? h('div.chips-row', h('span.chip.skill', { title: L('スキル', 'Skill') }, icon('book'), h('span', '/' + m.skill.name))) : null,
       m.attachments && m.attachments.length ? attachmentsEl(m.attachments) : null,
       m.text ? h('div.bubble', m.text) : null);
+    if (!m.compacted) {
+      el.append(h('div.msg-actions',
+        m.text ? actBtn('copy', L('コピー', 'Copy'), () => invoke('copy_text', { text: m.text })) : null,
+        actBtn('pencil', L('直して送り直す', 'Edit and resend'), () => editMessage(el, m)),
+        actBtn('undo', L('この頼みより前の状態にファイルを戻す', 'Restore files to before this request'), () => restoreFiles(m), '.undo-files')));
+    }
+    return el;
   }
   if (m.role === 'tool') return toolCard(m);
   // 道具を呼んだだけの、空の返事は見せない
@@ -286,7 +298,97 @@ function fillReply(el, m) {
       : null,
     m.attachments && m.attachments.length ? attachmentsEl(m.attachments) : null,
     m.text ? mdEl(m.text) : S && S.generating && C && C.messages[C.messages.length - 1] === m ? h('div.spinner') : null,
+    m.text ? h('div.msg-actions',
+      actBtn('copy', L('コピー', 'Copy'), () => invoke('copy_text', { text: m.text })),
+      actBtn('retry', L('作り直す', 'Regenerate'), () => regenerate(m), '.retry')) : null,
   );
+}
+
+// MARK: 直す・作り直す・ファイルを戻す
+
+/** 利用者の発言 id から後ろの頼みに、ファイルの変更の控えがあるか */
+function hasCheckpointFrom(id) {
+  if (!C || !S || !S.checkpoints || !S.checkpoints.length) return false;
+  const i = C.messages.findIndex((x) => x.id === id);
+  return i >= 0 && C.messages.slice(i).some((x) => x.role === 'user' && S.checkpoints.includes(x.id));
+}
+
+/** 最後の返事に「作り直す」を出し、控えのある頼みに「ファイルを戻す」を出す */
+function refreshActions() {
+  if (!C) return;
+  document.body.classList.toggle('generating', !!(S && S.generating));
+  const box = $('messages');
+  box.querySelectorAll('.msg-reply.last').forEach((e) => e.classList.remove('last'));
+  const lastReply = [...C.messages].reverse().find((m) => m.role === 'assistant' && m.text);
+  const lastUser = [...C.messages].reverse().find((m) => m.role === 'user');
+  if (lastReply && lastUser && C.messages.indexOf(lastReply) > C.messages.indexOf(lastUser)) {
+    const el = box.querySelector(`[data-id="${lastReply.id}"]`);
+    if (el) el.classList.add('last');
+  }
+  for (const m of C.messages) {
+    if (m.role !== 'user') continue;
+    const el = box.querySelector(`[data-id="${m.id}"]`);
+    if (el) el.classList.toggle('has-cp', hasCheckpointFrom(m.id));
+  }
+}
+
+function precedingUser(m) {
+  const i = C.messages.indexOf(m);
+  for (let j = i - 1; j >= 0; j--) if (C.messages[j].role === 'user') return C.messages[j];
+  return null;
+}
+
+/** ファイルの変更があるときは、戻すかたずねてから進める */
+function withRestoreChoice(id, go) {
+  if (!hasCheckpointFrom(id)) return go(false);
+  alertBox(L('ファイルの変更も戻しますか？', 'Also undo the file changes?'),
+    L('この頼みのあとで AI が道具で変えたファイルを、前の状態に戻せます。コマンドで変わったものは戻せません。', 'Files the AI changed with its tools after this request can be put back. Changes made by commands cannot.'), [
+      { label: L('戻して進める', 'Undo and continue'), primary: true, run: () => go(true) },
+      { label: L('ファイルはそのまま', 'Keep files'), run: () => go(false) },
+      { label: L('やめる', 'Cancel'), cancel: true },
+    ]);
+}
+
+function regenerate(m) {
+  if (S.generating) return;
+  const u = precedingUser(m);
+  if (!u) return;
+  withRestoreChoice(u.id, (restore) => invoke('rewind', { id: u.id, text: null, restore }));
+}
+
+function editMessage(el, m) {
+  if (S.generating || el.querySelector('.edit-box')) return;
+  const field = h('textarea', { value: (m.skill ? '/' + m.skill.name + ' ' : '') + m.text, spellcheck: false });
+  const cp = hasCheckpointFrom(m.id);
+  const restore = h('input', { type: 'checkbox', checked: cp });
+  const cancel = () => box.replaceWith(...saved);
+  const send = () => invoke('rewind', { id: m.id, text: field.value, restore: cp && restore.checked });
+  const box = h('div.edit-box', field,
+    h('div.buttons',
+      cp ? h('label', restore, L('ファイルの変更も戻す', 'Also undo file changes')) : null,
+      h('span.spacer'),
+      h('button.btn', { onclick: cancel }, L('やめる', 'Cancel')),
+      h('button.btn.primary', { onclick: send }, L('送る', 'Send'))));
+  field.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      send();
+    } else if (e.key === 'Escape') cancel();
+  });
+  const saved = [...el.children];
+  el.replaceChildren(box);
+  field.style.height = Math.min(field.scrollHeight + 4, 300) + 'px';
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
+}
+
+function restoreFiles(m) {
+  if (S.generating) return;
+  alertBox(L('ファイルを戻しますか？', 'Restore files?'),
+    L('この頼みから後で AI が道具で変えたファイルを、この頼みの前の状態に戻します。会話はそのまま残ります。コマンドで変わったものは戻せません。', 'Files the AI changed with its tools from this request on are put back as they were before it. The conversation stays. Changes made by commands cannot be undone.'), [
+      { label: L('戻す', 'Restore'), primary: true, run: () => invoke('restore_files', { id: m.id }) },
+      { label: L('やめる', 'Cancel'), cancel: true },
+    ]);
 }
 
 function toolCard(m) {
@@ -324,6 +426,7 @@ function renderMessages(full) {
   }
   renderStatus();
   renderWelcome();
+  refreshActions();
   if (stick) toBottom();
 }
 

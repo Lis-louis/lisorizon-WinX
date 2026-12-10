@@ -143,6 +143,8 @@ fn main() {
             commands::set_conversation_options,
             commands::review,
             commands::compact,
+            commands::rewind,
+            commands::restore_files,
             commands::refresh_skills,
             commands::import_skill,
             commands::create_skill,

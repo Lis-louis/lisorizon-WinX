@@ -93,6 +93,14 @@ pub fn set_conversation_options(app: S, tools: Option<bool>, approval: Option<St
     app.set_conversation_options(tools, approval);
 }
 #[tauri::command]
+pub fn rewind(app: S, id: Uuid, text: Option<String>, restore: bool) {
+    app.inner().rewind(id, text, restore);
+}
+#[tauri::command]
+pub fn restore_files(app: S, id: Uuid) {
+    app.restore_files(id);
+}
+#[tauri::command]
 pub fn review(app: S) {
     app.inner().review();
 }

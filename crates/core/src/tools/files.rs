@@ -411,6 +411,9 @@ impl AgentTool for WriteFileTool {
         let p = access::resolve(s(a, "path"), ctx, false)?;
         let Some(content) = s(a, "content") else { return tool_err("content is required.") };
         let before = access::read_text(&p, access::MAX_READ).unwrap_or_default();
+        if let Some(r) = &ctx.checkpoint {
+            r.before_write(&p);
+        }
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|e| ToolError(e.to_string()))?;
         }
@@ -463,6 +466,9 @@ impl AgentTool for EditFileTool {
         let (p, before, after, crlf) = self.apply(a, ctx)?;
         // もとの改行の形（CRLF）を保つ
         let data = if crlf { after.replace('\n', "\r\n") } else { after.clone() };
+        if let Some(r) = &ctx.checkpoint {
+            r.before_write(&p);
+        }
         crate::config::paths::write_private(data.as_bytes(), &p).map_err(|e| ToolError(e.to_string()))?;
         let shown = access::show(&p, ctx);
         Ok(ToolOutput { text: format!("Edited {shown}."), diff: Some(diff(&before, &after, &shown)) })
@@ -494,6 +500,9 @@ impl AgentTool for MoveFileTool {
         if to.exists() {
             return tool_err(format!("{} already exists.", s(a, "to").unwrap_or("")));
         }
+        if let Some(r) = &ctx.checkpoint {
+            r.before_move(&from, &to);
+        }
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir).map_err(|e| ToolError(e.to_string()))?;
         }
@@ -523,6 +532,9 @@ impl AgentTool for MakeFolderTool {
     }
     async fn run(&self, a: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let p = access::resolve(s(a, "path"), ctx, false)?;
+        if let Some(r) = &ctx.checkpoint {
+            r.before_make_dir(&p);
+        }
         std::fs::create_dir_all(&p).map_err(|e| ToolError(e.to_string()))?;
         Ok(ToolOutput::new(format!("Created {}.", access::show(&p, ctx))))
     }

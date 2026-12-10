@@ -173,12 +173,14 @@ impl Session {
             memory: if cfg.chat.memory { Some(self.memory.clone()) } else { None },
             config: cfg,
             skills,
+            checkpoint: None,
         }
     }
 
     /// 1 つの発言を送って、答え終わるまで待つ。Ctrl-C で止める
     pub async fn send(&mut self, mut message: StoredMessage) -> anyhow::Result<()> {
-        let ctx = self.context();
+        let mut ctx = self.context();
+        ctx.checkpoint = Some(lisorizon_core::checkpoint::Recorder::new(self.conversation.id, message.id));
         if message.role == "user" && message.skill.is_none() {
             if let Err(e) = lisorizon_core::skills::attach(&mut message, &ctx.skills) {
                 term::note(&e);
@@ -215,6 +217,24 @@ impl Session {
                 Ok(())
             }
         }
+    }
+
+    /// 最後の頼みでの、ファイルの変更を戻す
+    pub fn undo(&mut self) {
+        let conv = self.conversation.id;
+        let have = lisorizon_core::checkpoint::turns(conv);
+        let Some(last) = self.conversation.messages.iter().rev().find(|m| m.role == "user" && have.contains(&m.id)).map(|m| m.id) else {
+            term::note(&L("戻せる変更はありません。", "Nothing to undo."));
+            return;
+        };
+        let r = lisorizon_core::checkpoint::restore(conv, &[last]);
+        term::note(&L(&format!("ファイルを戻しました（{} 件）。", r.changed), &format!("Restored {} file(s).", r.changed)));
+        for f in &r.failed {
+            term::err(f);
+        }
+        let note = L(&format!("（ファイルを前の頼みの前に戻しました：{} 件）", r.changed), &format!("(Files were restored to before the last request: {})", r.changed));
+        self.conversation.messages.push(StoredMessage::new("assistant", note));
+        self.save();
     }
 
     pub fn save(&self) {
