@@ -164,18 +164,26 @@ impl Session {
         if let Some(a) = self.conversation.approval {
             cfg.agent.approval = a;
         }
+        let workspace = self.conversation.workspace.as_ref().map(PathBuf::from);
+        let skills = lisorizon_core::skills::enabled(&cfg, if self.conversation.mode == ConversationMode::Work { workspace.as_deref() } else { None });
         ToolContext {
             mode: self.conversation.mode,
-            workspace: self.conversation.workspace.as_ref().map(PathBuf::from),
+            workspace,
             folders: cfg.agent.folders.iter().map(PathBuf::from).collect(),
             memory: if cfg.chat.memory { Some(self.memory.clone()) } else { None },
             config: cfg,
+            skills,
         }
     }
 
     /// 1 つの発言を送って、答え終わるまで待つ。Ctrl-C で止める
-    pub async fn send(&mut self, message: StoredMessage) -> anyhow::Result<()> {
+    pub async fn send(&mut self, mut message: StoredMessage) -> anyhow::Result<()> {
         let ctx = self.context();
+        if message.role == "user" && message.skill.is_none() {
+            if let Err(e) = lisorizon_core::skills::attach(&mut message, &ctx.skills) {
+                term::note(&e);
+            }
+        }
         let use_tools = self.conversation.tools.unwrap_or(self.config.agent.tools);
         let mcp_tools = if use_tools { self.mcp.tools(&self.config.agent.mcp).await } else { vec![] };
         for (name, p) in self.mcp.problems().await {

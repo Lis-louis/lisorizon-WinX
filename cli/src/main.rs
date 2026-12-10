@@ -368,7 +368,23 @@ async fn slash(text: &str, s: &mut Session) -> R<bool> {
                 send(s, StoredMessage::user(q, vec![a])).await;
             }
         }
-        _ => term::note(&L("知らないコマンドです。/help を見てください。", "Unknown command. See /help.")),
+        "/skills" => {
+            let list = s.context().skills;
+            if list.is_empty() {
+                term::note(&L("スキルはまだありません。アプリの設定の「エージェント」で足せます。", "No skills yet. Add them in the app's Agent settings."));
+            }
+            for k in list {
+                println!("/{:<18} {}", k.name, k.description);
+            }
+        }
+        _ => {
+            // 「/スキルの名前 頼み」
+            if lisorizon_core::skills::invoked(text, &s.context().skills).is_some() {
+                send(s, StoredMessage::new("user", text)).await;
+            } else {
+                term::note(&L("知らないコマンドです。/help を見てください。", "Unknown command. See /help."));
+            }
+        }
     }
     Ok(false)
 }
@@ -713,6 +729,7 @@ fn slash_help() -> String {
 /history [言葉]    保存した会話の一覧
 /resume id        会話を再開する
 /memory           覚えていること
+/skills           スキルの一覧（/名前 で使う）
 /status           保護とモデルの様子
 /quit             終わる",
         "/new              start a new conversation
@@ -726,6 +743,7 @@ fn slash_help() -> String {
 /history [WORDS]  list saved conversations
 /resume ID        resume a conversation
 /memory           saved memory
+/skills           list skills (use one with /NAME)
 /status           protection and model status
 /quit             quit",
     )

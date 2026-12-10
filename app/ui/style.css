@@ -285,3 +285,14 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); margin: 0
 .tier-balanced { background: rgba(97, 107, 237, .12); color: var(--accent); }
 .tier-best { background: rgba(97, 107, 237, .22); color: var(--accent); }
 .model-row .caption { margin: 1px 0 2px; }
+
+/* スキル：入力欄の「/」の候補 */
+#composer { position: relative; }
+#slash { display: none; position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 20; max-height: 260px; overflow-y: auto; background: var(--surface); border: .8px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-width: 520px; }
+#slash.on { display: block; }
+#slash .item { cursor: default; }
+#slash .item.sel { background: var(--accent); color: #fff; }
+#slash .item.sel .caption { color: rgba(255,255,255,.8); }
+#slash .item .caption { overflow: hidden; text-overflow: ellipsis; max-width: 340px; }
+.chip.skill .i { color: var(--accent); }
+.badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--quaternary); color: var(--secondary); margin-left: 6px; vertical-align: 1px; }

@@ -138,6 +138,11 @@ mod win {
 
     /// 囲いに、作業フォルダの読み書きを許す（下のフォルダにも引き継ぐ）。すでに許していれば何もしない
     fn grant(dir: &Path, sid: PSID) -> anyhow::Result<()> {
+        grant_mask(dir, sid, FILE_ALL_ACCESS_MASK)
+    }
+
+    /// 決めた権限を許す
+    fn grant_mask(dir: &Path, sid: PSID, mask: u32) -> anyhow::Result<()> {
         let path = wide(dir.as_os_str());
         unsafe {
             let mut dacl: *mut ACL = std::ptr::null_mut();
@@ -158,7 +163,7 @@ mod win {
                             if header.AceType == 0 /* ACCESS_ALLOWED_ACE_TYPE */ {
                                 let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
                                 let ace_sid = PSID(&allowed.SidStart as *const u32 as *mut _);
-                                if EqualSid(ace_sid, sid).is_ok() && (allowed.Mask & FILE_ALL_ACCESS_MASK) == FILE_ALL_ACCESS_MASK {
+                                if EqualSid(ace_sid, sid).is_ok() && (allowed.Mask & mask) == mask {
                                     return Ok(());
                                 }
                             }
@@ -167,7 +172,7 @@ mod win {
                 }
             }
             let entry = EXPLICIT_ACCESS_W {
-                grfAccessPermissions: FILE_ALL_ACCESS_MASK,
+                grfAccessPermissions: mask,
                 grfAccessMode: GRANT_ACCESS,
                 grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
                 Trustee: TRUSTEE_W { TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP, ptstrName: PWSTR(sid.0 as _), ..Default::default() },
@@ -188,6 +193,8 @@ mod win {
 
     /// FILE_ALL_ACCESS
     const FILE_ALL_ACCESS_MASK: u32 = 0x001F_01FF;
+    /// FILE_GENERIC_READ | FILE_GENERIC_EXECUTE（読む・動かすだけ）
+    const FILE_READ_MASK: u32 = 0x0012_00A9;
 
     struct SdGuard(PSECURITY_DESCRIPTOR);
     impl Drop for SdGuard {
@@ -270,6 +277,11 @@ mod win {
         let dir = long.as_path();
         let c = container()?;
         grant(dir, c.sid)?;
+        // スキルのスクリプトを動かせるよう、スキルのフォルダは読むだけ許す
+        let skills = crate::skills::user_dir();
+        if skills.is_dir() {
+            let _ = grant_mask(&skills, c.sid, FILE_READ_MASK);
+        }
         let temp = temp_dir(c.sid)?;
         let mut caps_sids: Vec<PSID> = vec![];
         if network {

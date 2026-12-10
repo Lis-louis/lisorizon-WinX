@@ -195,10 +195,12 @@ pub struct Agent {
     pub max_steps: i64,
     /// MCP（外の道具）
     pub mcp: Vec<MCPServer>,
+    /// スキルごとのオン・オフ（書かれていないスキルはオン）
+    pub skills: BTreeMap<String, bool>,
 }
 impl Default for Agent {
     fn default() -> Self {
-        Agent { tools: true, approval: ApprovalMode::Ask, enabled: BTreeMap::new(), folders: vec![], command_network: false, command_timeout: 120, max_steps: 20, mcp: vec![] }
+        Agent { tools: true, approval: ApprovalMode::Ask, enabled: BTreeMap::new(), folders: vec![], command_network: false, command_timeout: 120, max_steps: 20, mcp: vec![], skills: BTreeMap::new() }
     }
 }
 
@@ -311,6 +313,7 @@ impl AppConfig {
         let d = AppConfig::default();
         match section {
             "general" => self.general = d.general,
+            "skills" => self.agent.skills.clear(),
             "protection" => self.protection = d.protection,
             "models" => {
                 let folder = self.models.folder.take();
@@ -481,7 +484,7 @@ pub mod file {
         let value: Value = serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.into()));
         let root = serde_json::to_value(config).unwrap_or(Value::Null);
         // 項目のまとまりの中身は自由（profiles・vision・enabled）。それ以外は、もとからある名前だけ
-        const OPEN: [&str; 3] = ["profiles", "models.vision", "agent.enabled"];
+        const OPEN: [&str; 4] = ["profiles", "models.vision", "agent.enabled", "agent.skills"];
         fn put(node: Value, rest: &[&str], prefix: &str, path: &str, value: &Value) -> Result<Value, ConfigError> {
             let Some(key) = rest.first() else { return Ok(value.clone()) };
             let Value::Object(mut o) = node else { return Err(ConfigError::UnknownKey(path.into())) };

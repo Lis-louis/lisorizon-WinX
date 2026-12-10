@@ -217,6 +217,7 @@ const TABS = [
   ['memory', 'box', () => L('メモリ', 'Memory')],
   ['chat', 'chats', () => L('会話', 'Chat')],
   ['agent', 'wrench', () => L('エージェント', 'Agent')],
+  ['skills', 'book', () => L('スキル', 'Skills')],
   ['web', 'globe', () => 'Web'],
   ['api', 'plug', () => 'API'],
   ['cli', 'terminal', () => 'CLI'],
@@ -225,6 +226,7 @@ const TABS = [
 function openSettings() {
   let tab = S.settingsTab || 'general';
   if (tab === 'memory') invoke('memory_refresh');
+  if (tab === 'skills') invoke('refresh_skills');
   const tabs = h('div.tabs');
   const body = h('div.form');
   const cliState = { installed: undefined, message: null };
@@ -234,6 +236,7 @@ function openSettings() {
       tab = id;
       invoke('set_settings_tab', { tab: id });
       if (id === 'memory') invoke('memory_refresh');
+      if (id === 'skills') invoke('refresh_skills');
       key = '';
       body.scrollTop = 0;
       sheetRender();
@@ -251,7 +254,7 @@ function openSettings() {
   sheetRender = () => {
     // 打っている途中の入力は描き直さない
     if (box.contains(document.activeElement) && document.activeElement.matches('input[type=text], input[type=password], input[type=number], textarea')) return;
-    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
+    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.skills, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
     if (k !== key) {
       key = k;
       draw();
@@ -470,6 +473,44 @@ const PANES = {
     ];
   },
 
+  skills() {
+    const a = S.config.agent;
+    const rows = S.skills.map((k) => h('div.line',
+      h('div.lbl',
+        h('div', '/' + k.name,
+          k.source === 'workspace' ? h('span.badge', L('作業フォルダ', 'Work folder')) : null,
+          k.hasScripts ? h('span.badge', { title: L('スクリプトは作業モードで、たずねてから動かします', 'Scripts run only in work mode, after asking') }, L('スクリプトあり', 'Has scripts')) : null),
+        h('div.caption', k.description || L('（説明なし）', '(No description)'))),
+      toggle(k.enabled, (v) => setConfig((c) => {
+        if (v) delete c.agent.skills[k.name];
+        else c.agent.skills[k.name] = false;
+      })),
+      h('button.link-btn', { title: L('フォルダを開く', 'Open folder'), onclick: () => invoke('reveal_skill', { name: k.name }) }, icon('folder')),
+      k.source === 'user' ? h('button.link-btn', { title: L('消す', 'Delete'), onclick: () => alertBox(L(`スキル「${k.name}」を消しますか？`, `Delete the skill “${k.name}”?`), L('フォルダごと消えます。', 'Its folder is deleted.'), [
+        { label: L('消す', 'Delete'), danger: true, run: () => invoke('delete_skill', { name: k.name }) },
+        { label: L('やめる', 'Cancel'), cancel: true },
+      ]) }, icon('trash')) : null));
+    return [
+      section(L('スキル', 'Skills'), [
+        ...(rows.length ? rows : [h('div.line', h('div.secondary', L('スキルはまだありません。', 'No skills yet.')))]),
+        h('div.line', { style: { gap: '8px', justifyContent: 'flex-end' } },
+          h('button.btn', { onclick: () => newSkill() }, L('新しく作る…', 'Create…')),
+          h('button.btn', { onclick: async () => {
+            const r = await T.dialog.open({ directory: false, multiple: false, title: L('スキル（.zip か SKILL.md）', 'A skill (.zip or SKILL.md)'), filters: [{ name: L('スキル', 'Skill'), extensions: ['zip', 'skill', 'md'] }] });
+            if (typeof r === 'string') invoke('import_skill', { path: r });
+          } }, L('zip・SKILL.md から入れる…', 'Add from zip or SKILL.md…')),
+          h('button.btn', { onclick: async () => {
+            const f = await chooseFolder(L('スキルのフォルダ（SKILL.md があるところ）', 'A skill folder (with SKILL.md)'));
+            if (f) invoke('import_skill', { path: f });
+          } }, L('フォルダから入れる…', 'Add from folder…')),
+          h('button.btn', { onclick: () => invoke('reveal_skill', {}) }, L('置き場所を開く', 'Open skills folder'))),
+        note(L('スキルは AI への手順書（SKILL.md）です。Claude のスキルと同じ形なので、そのまま入れられます。AI は頼みに合うスキルを自分で読みます。入力欄で「/名前」と打つと、はっきり呼べます。', 'Skills are step-by-step guides for the AI (SKILL.md), in the same format as Claude skills. The AI reads a matching skill by itself, or type “/name” in the message box to call one directly.')),
+        note(L('作業モードでは、作業フォルダの .lisorizon/skills と .claude/skills にあるスキルも使います。スキルの中身は AI への指示になるので、信頼できるものだけを入れてください。', 'In work mode, skills in the work folder’s .lisorizon/skills and .claude/skills are used too. A skill’s text becomes instructions for the AI, so add only skills you trust.')),
+        !a.tools ? note(L('いまは「会話で道具を使う」がオフなので、AI は自分でスキルを読みません。「/名前」では使えます。', 'Tools are off, so the AI won’t read skills by itself. “/name” still works.')) : null,
+      ]),
+    ];
+  },
+
   web() {
     const w = S.config.web;
     return [
@@ -616,4 +657,23 @@ function openLicenses() {
     h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button.btn.primary', { onclick: () => close() }, L('閉じる', 'Close'))));
   const close = sheet(box);
   show('app');
+}
+
+/** 新しいスキルを作る */
+function newSkill() {
+  const name = h('input', { type: 'text', placeholder: L('名前（例：meeting-notes）', 'Name (e.g. meeting-notes)'), spellcheck: false });
+  const desc = h('input', { type: 'text', placeholder: L('いつ使うか（例：会議のメモから議事録を作るとき）', 'When to use it (e.g. making minutes from meeting notes)') });
+  const body = h('textarea.field', { placeholder: L('手順（例：1. 日時・出席者を書く 2. 決まったことを箇条書きにする…）', 'Steps (e.g. 1. Write the date and attendees 2. List the decisions…)'), style: { minHeight: '140px' } });
+  const err = h('div.caption.c-pink');
+  const box = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', width: '380px', textAlign: 'left' } }, name, desc, body, err);
+  alertBox(L('新しいスキル', 'New skill'), null, [
+    { label: L('作る', 'Create'), primary: true, run: async () => {
+      try {
+        await invoke('create_skill', { name: name.value, description: desc.value, body: body.value });
+      } catch (e) {
+        showError(String(e));
+      }
+    } },
+    { label: L('やめる', 'Cancel'), cancel: true },
+  ], box);
 }

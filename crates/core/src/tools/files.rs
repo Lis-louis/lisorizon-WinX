@@ -535,7 +535,7 @@ mod tests {
     use serde_json::json;
 
     fn ctx(dir: &Path) -> ToolContext {
-        ToolContext { mode: ConversationMode::Work, workspace: Some(dir.to_path_buf()), folders: vec![], config: AppConfig::default(), memory: None }
+        ToolContext { mode: ConversationMode::Work, workspace: Some(dir.to_path_buf()), config: AppConfig::default(), ..Default::default() }
     }
 
     #[tokio::test]

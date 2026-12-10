@@ -4,6 +4,7 @@ pub mod basic;
 pub mod command;
 pub mod files;
 pub mod mcp;
+pub mod skill;
 pub mod web;
 
 use crate::agent::{AgentTool, ToolContext};
@@ -37,6 +38,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry { name: "remember", ja: "覚えておく", en: "Remember things", modes: &[ConversationMode::Chat] },
     Entry { name: "clipboard_read", ja: "クリップボードを読む", en: "Read the clipboard", modes: BOTH },
     Entry { name: "clipboard_write", ja: "クリップボードに入れる", en: "Copy to the clipboard", modes: BOTH },
+    Entry { name: "use_skill", ja: "スキルを使う", en: "Use skills", modes: BOTH },
 ];
 
 const FILE_TOOLS: &[&str] = &["list_files", "read_file", "search_files", "write_file", "edit_file", "move_file", "make_folder"];
@@ -58,6 +60,8 @@ pub fn built_in() -> Vec<Arc<dyn AgentTool>> {
         Arc::new(basic::RememberTool::default()),
         Arc::new(basic::ClipboardReadTool::default()),
         Arc::new(basic::ClipboardWriteTool::default()),
+        Arc::new(skill::UseSkillTool::default()),
+        Arc::new(skill::ReadSkillFileTool::default()),
     ]
 }
 
@@ -83,6 +87,13 @@ pub fn tools_for(ctx: &ToolContext, mcp: Vec<Arc<dyn AgentTool>>) -> Vec<Arc<dyn
         }
         if name == "remember" && (!cfg.chat.memory || ctx.memory.is_none()) {
             return false;
+        }
+        if (name == "use_skill" || name == "read_skill_file") && ctx.skills.is_empty() {
+            return false;
+        }
+        // スキルのファイルを読む道具は「スキルを使う」と一緒にオン・オフする
+        if name == "read_skill_file" {
+            return cfg.agent.enabled.get("use_skill").copied().unwrap_or(true);
         }
         cfg.agent.enabled.get(name).copied().unwrap_or(true)
     };

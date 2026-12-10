@@ -27,6 +27,7 @@ pdf-extract = "0.9"
 arboard = "3"
 url = "2"
 percent-encoding = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

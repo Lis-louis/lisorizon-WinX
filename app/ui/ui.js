@@ -178,7 +178,7 @@ function alertBox(title, message, buttons, extra) {
   });
   const def = box.querySelector('.primary');
   box.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing && def) {
+    if (e.key === 'Enter' && !e.isComposing && def && !e.target.matches('textarea')) {
       e.preventDefault();
       def.click();
     }

@@ -101,6 +101,30 @@ pub fn compact(app: S) {
     app.inner().compact_now();
 }
 
+// スキル
+
+#[tauri::command]
+pub fn refresh_skills(app: S) {
+    app.refresh_skills();
+}
+#[tauri::command]
+pub fn import_skill(app: S, path: String) {
+    app.import_skill(&path);
+}
+#[tauri::command]
+pub fn create_skill(app: S, name: String, description: String, body: String) -> Result<(), String> {
+    app.create_skill(&name, &description, &body)
+}
+#[tauri::command]
+pub fn delete_skill(app: S, name: String) {
+    app.delete_skill(&name);
+}
+#[tauri::command]
+pub fn reveal_skill(app: S, name: Option<String>) {
+    let found = name.and_then(|n| app.ui.lock().skills.iter().find(|k| k.name == n).map(|k| k.dir.clone()));
+    state::reveal(&found.unwrap_or_else(lisorizon_core::skills::user_dir));
+}
+
 // モデル
 
 #[tauri::command]

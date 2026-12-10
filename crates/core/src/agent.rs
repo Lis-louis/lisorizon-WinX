@@ -101,7 +101,7 @@ impl ToolSpec {
 }
 
 /// 道具を使うときに分かっていること
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ToolContext {
     pub mode: ConversationMode,
     /// 作業モードの作業フォルダ
@@ -110,6 +110,8 @@ pub struct ToolContext {
     pub folders: Vec<PathBuf>,
     pub config: AppConfig,
     pub memory: Option<Arc<MemoryStore>>,
+    /// 使えるスキル
+    pub skills: Vec<crate::skills::Skill>,
 }
 
 impl ToolContext {
@@ -491,6 +493,9 @@ impl AgentRunner {
         } else if use_tools && !self.context.folders.is_empty() {
             s += &format!("\nFolders you may read and organize: {}", self.context.folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", "));
         }
+        if use_tools && self.tools.iter().any(|t| t.spec().name == "use_skill") {
+            s += &crate::skills::prompt_list(&self.context.skills);
+        }
         let mine = self.config().chat.instructions.trim();
         if !mine.is_empty() {
             s += &format!("\n\nThe user's instructions:\n{mine}");
@@ -602,6 +607,11 @@ pub fn clip(s: &str) -> String {
 
 pub fn user_json(m: &StoredMessage) -> Value {
     let mut text = m.text.clone();
+    if let Some(k) = &m.skill {
+        // 「/名前」で呼んだスキル：手順書を頼みの前に置く
+        let ask = if text.trim().is_empty() { "(Start the skill. Ask me for anything you need.)".to_string() } else { text.clone() };
+        text = format!("Follow this skill for my request.\n\n{}\n\n---\nMy request: {}", k.instructions, ask);
+    }
     for a in m.attachments.iter().filter(|a| a.kind == AttachmentKind::Text) {
         text += &format!("\n\n[File: {}]\n```\n{}\n```", a.name, a.text.clone().unwrap_or_default());
     }
@@ -682,7 +692,7 @@ mod tests {
     }
 
     fn ctx() -> ToolContext {
-        ToolContext { mode: ConversationMode::Chat, workspace: None, folders: vec![], config: AppConfig::default(), memory: None }
+        ToolContext::default()
     }
 
     #[tokio::test]
@@ -725,6 +735,38 @@ mod tests {
         let mut r = AgentRunner::new(client, vec![tool], ctx(), host);
         let c = r.send(StoredMessage::user("x", vec![]), Conversation::default()).await.unwrap();
         assert_eq!(c.messages[2].tool_use.as_ref().unwrap().status, ToolStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn skills_are_listed_read_and_invoked() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("notes");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\nname: notes\ndescription: Make minutes\n---\nStep one: list decisions.").unwrap();
+        let skill = crate::skills::Skill::load(&dir, crate::skills::SkillSource::User).unwrap();
+        let client = Arc::new(Script {
+            replies: Mutex::new(vec![
+                vec![ModelEvent::ToolCalls(vec![FunctionCall { id: "c1".into(), name: "use_skill".into(), arguments: r#"{"name":"notes"}"#.into() }]), finished()],
+                vec![ModelEvent::Text("ok".into()), finished()],
+                vec![ModelEvent::Text("ok".into()), finished()],
+            ]),
+            seen: Mutex::new(vec![]),
+        });
+        let mut context = ctx();
+        context.skills = vec![skill];
+        let tools: Vec<Arc<dyn AgentTool>> = crate::tools::tools_for(&context, vec![]);
+        assert!(tools.iter().any(|t| t.spec().name == "use_skill"));
+        let host = Arc::new(Host { answer: ApprovalDecision::Deny, asked: Mutex::new(0) });
+        let mut r = AgentRunner::new(client.clone(), tools, context.clone(), host);
+        let c = r.send(StoredMessage::user("minutes please", vec![]), Conversation::default()).await.unwrap();
+        assert!(client.seen.lock()[0].messages[0]["content"].as_str().unwrap().contains("- notes: Make minutes"));
+        assert!(c.messages[2].text.contains("Step one: list decisions."));
+        // 「/notes 頼み」
+        let mut m = StoredMessage::user("/notes today", vec![]);
+        assert!(crate::skills::attach(&mut m, &context.skills).unwrap());
+        assert_eq!(m.text, "today");
+        let j = user_json(&m);
+        assert!(j["content"].as_str().unwrap().contains("Step one") && j["content"].as_str().unwrap().contains("My request: today"));
     }
 
     #[test]

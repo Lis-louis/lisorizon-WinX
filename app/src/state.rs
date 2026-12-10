@@ -96,6 +96,8 @@ pub struct Ui {
     pub attachments: Vec<Attachment>,
     pub memory_items: Vec<MemoryItem>,
     pub mcp_problems: HashMap<String, String>,
+    /// 見つかったスキル（利用者のものと、いまの作業フォルダのもの）
+    pub skills: Vec<lisorizon_core::skills::Skill>,
     pub update: Option<Release>,
     pub checking_update: bool,
     /// 取ってきて確かめた、新しい版のインストーラー
@@ -196,6 +198,7 @@ impl App {
             attachments: vec![],
             memory_items: memory.items(),
             mcp_problems: HashMap::new(),
+            skills: lisorizon_core::skills::scan(None),
             update: None,
             checking_update: false,
             update_ready: None,
@@ -836,6 +839,7 @@ impl App {
             ui.usage = None;
             ui.attachments.clear();
         }
+        self.rescan_skills();
         self.emit_current();
         self.emit_state();
     }
@@ -856,6 +860,7 @@ impl App {
             ui.usage = None;
             ui.attachments.clear();
         }
+        self.rescan_skills();
         self.emit_current();
         self.emit_state();
     }
@@ -930,6 +935,7 @@ impl App {
         if !c.messages.is_empty() {
             self.save(&c);
         }
+        self.rescan_skills();
         self.emit_current();
         self.emit_state();
     }
@@ -979,9 +985,60 @@ impl App {
             if ui.generating || (text.is_empty() && ui.attachments.is_empty()) {
                 return;
             }
-            StoredMessage::user(text, std::mem::take(&mut ui.attachments))
+            let mut m = StoredMessage::user(text, std::mem::take(&mut ui.attachments));
+            // 「/スキルの名前 頼み」
+            let ctx = self.tool_context(&ui.current, &ui.config);
+            if let Err(e) = lisorizon_core::skills::attach(&mut m, &ctx.skills) {
+                ui.error = Some(e);
+            }
+            m
         };
         self.run(message);
+    }
+
+    // MARK: スキル
+
+    /// スキルを探し直す（利用者のものと、いまの作業フォルダのもの）
+    pub fn refresh_skills(&self) {
+        self.rescan_skills();
+        self.emit_state();
+    }
+
+    fn rescan_skills(&self) {
+        let w = {
+            let ui = self.ui.lock();
+            if ui.current.mode == ConversationMode::Work { ui.current.workspace.clone().map(PathBuf::from) } else { None }
+        };
+        let found = lisorizon_core::skills::scan(w.as_deref());
+        self.ui.lock().skills = found;
+    }
+
+    pub fn import_skill(&self, path: &str) {
+        match lisorizon_core::skills::import(Path::new(path)) {
+            Ok(k) => {
+                if k.has_scripts {
+                    self.ui.lock().error = Some(say(
+                        &format!("スキル「{}」を入れました。このスキルにはスクリプトが入っています。スクリプトは作業モードで、たずねてから動かします。", k.name),
+                        &format!("Added the skill “{}”. It contains scripts; they run only in work mode, after asking you.", k.name),
+                    ));
+                }
+            }
+            Err(e) => self.ui.lock().error = Some(say("スキルを入れられません：", "Could not add the skill: ") + &e),
+        }
+        self.refresh_skills();
+    }
+
+    pub fn create_skill(&self, name: &str, description: &str, body: &str) -> Result<(), String> {
+        lisorizon_core::skills::create(name.trim(), description, body)?;
+        self.refresh_skills();
+        Ok(())
+    }
+
+    pub fn delete_skill(&self, name: &str) {
+        if let Err(e) = lisorizon_core::skills::delete(name) {
+            self.ui.lock().error = Some(e);
+        }
+        self.refresh_skills();
     }
 
     /// 作業フォルダの変更を点検してもらう
@@ -1014,12 +1071,15 @@ impl App {
         if let Some(a) = c.approval {
             cfg.agent.approval = a;
         }
+        let workspace = c.workspace.as_ref().map(PathBuf::from);
+        let skills = lisorizon_core::skills::enabled(&cfg, if c.mode == ConversationMode::Work { workspace.as_deref() } else { None });
         ToolContext {
             mode: c.mode,
-            workspace: c.workspace.as_ref().map(PathBuf::from),
+            workspace,
             folders: cfg.agent.folders.iter().map(PathBuf::from).collect(),
             memory: if cfg.chat.memory { Some(self.memory.clone()) } else { None },
             config: cfg,
+            skills,
         }
     }
 
@@ -1497,6 +1557,10 @@ impl App {
                 "attachments": ui.attachments.iter().map(|a| json!({"id": a.id, "name": a.name, "kind": a.kind})).collect::<Vec<_>>(),
                 "memoryItems": ui.memory_items,
                 "mcpProblems": ui.mcp_problems,
+                "skills": ui.skills.iter().map(|k| json!({
+                    "name": k.name, "description": k.description, "source": k.source, "hasScripts": k.has_scripts,
+                    "enabled": ui.config.agent.skills.get(&k.name).copied().unwrap_or(true), "dir": k.dir,
+                })).collect::<Vec<_>>(),
                 "update": ui.update,
                 "checkingUpdate": ui.checking_update,
                 "updateReady": ui.update_ready.is_some(),

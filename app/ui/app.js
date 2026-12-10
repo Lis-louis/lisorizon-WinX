@@ -266,6 +266,7 @@ function attachmentsEl(list) {
 function messageEl(m) {
   if (m.role === 'user') {
     return h('div.msg-user', { 'data-id': m.id },
+      m.skill ? h('div.chips-row', h('span.chip.skill', { title: L('スキル', 'Skill') }, icon('book'), h('span', '/' + m.skill.name))) : null,
       m.attachments && m.attachments.length ? attachmentsEl(m.attachments) : null,
       m.text ? h('div.bubble', m.text) : null);
   }
@@ -430,13 +431,64 @@ function submit() {
   input.value = '';
   grow();
   renderComposer();
+  renderSlash();
+}
+
+// MARK: 「/」でスキルを呼ぶ
+
+const slash = { items: [], sel: 0 };
+function slashMatches() {
+  const v = input.value;
+  const m = v.match(/^\/([^\s]*)$/);
+  if (!m || !S || !S.skills) return [];
+  const q = m[1].toLowerCase();
+  return S.skills.filter((k) => k.enabled && (k.source !== 'workspace' || isWork()) && k.name.toLowerCase().includes(q))
+    .sort((a, b) => (b.name.toLowerCase().startsWith(q) ? 1 : 0) - (a.name.toLowerCase().startsWith(q) ? 1 : 0));
+}
+function renderSlash() {
+  const box = $('slash');
+  slash.items = slashMatches();
+  if (slash.sel >= slash.items.length) slash.sel = 0;
+  box.classList.toggle('on', slash.items.length > 0);
+  box.replaceChildren(
+    slash.items.length ? h('div.label', L('スキル', 'Skills')) : null,
+    slash.items.map((k, i) => h('div.item' + (i === slash.sel ? '.sel' : ''), { onmousedown: (e) => { e.preventDefault(); pickSlash(i); } },
+      icon('book'), h('span', '/' + k.name), h('span.caption', k.description))));
+}
+function pickSlash(i) {
+  const k = slash.items[i];
+  if (!k) return;
+  input.value = '/' + k.name + ' ';
+  slash.items = [];
+  renderSlash();
+  grow();
+  renderComposer();
+  input.focus();
 }
 
 input.addEventListener('input', () => {
   grow();
   renderComposer();
+  renderSlash();
 });
+input.addEventListener('blur', () => setTimeout(() => $('slash').classList.remove('on'), 100));
 input.addEventListener('keydown', (e) => {
+  if (slash.items.length && $('slash').classList.contains('on')) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      slash.sel = (slash.sel + (e.key === 'ArrowDown' ? 1 : slash.items.length - 1)) % slash.items.length;
+      return renderSlash();
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      return pickSlash(slash.sel);
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      $('slash').classList.remove('on');
+      return;
+    }
+  }
   // 日本語の変換中の Enter は送らない
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();

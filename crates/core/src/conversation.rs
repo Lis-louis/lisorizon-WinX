@@ -92,7 +92,17 @@ pub struct StoredMessage {
     /// 要約に入れたので、モデルには渡さない
     #[serde(default)]
     pub compacted: bool,
+    /// 「/名前」で呼んだスキル（利用者の発言だけ）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillUse>,
     pub date: DateTime<Utc>,
+}
+
+/// 発言で呼んだスキル。呼んだときの手順書を残す（あとでスキルが変わっても会話は同じに読める）
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkillUse {
+    pub name: String,
+    pub instructions: String,
 }
 
 impl StoredMessage {
@@ -108,6 +118,7 @@ impl StoredMessage {
             tool_use: None,
             attachments: vec![],
             compacted: false,
+            skill: None,
             date: Utc::now(),
         }
     }
