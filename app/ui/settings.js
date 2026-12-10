@@ -432,9 +432,6 @@ const PANES = {
           }))))));
     tools.open = !!openSettings.toolsOpen;
     tools.addEventListener('toggle', () => (openSettings.toolsOpen = tools.open));
-    const mcpName = textField('', L('名前', 'Name'), () => {}, { style: { width: '90px' } });
-    const mcpCmd = textField('', L('コマンド（例：npx）', 'Command (e.g. npx)'), () => {}, { style: { width: '140px' } });
-    const mcpArgs = textField('', L('引数（空白で区切る）', 'Arguments (space-separated)'), () => {}, { style: { flex: 1 } });
     return [
       section(L('道具', 'Tools'), [
         line(L('会話で道具を使う', 'Use tools in chats'), toggle(a.tools, (v) => setConfig((c) => (c.agent.tools = v)))),
@@ -459,16 +456,16 @@ const PANES = {
       ]),
       section(L('MCP（外の道具）', 'MCP (external tools)'), [
         ...a.mcp.map((s, i) => h('div.line',
-          h('div.lbl', h('div', s.name), h('div.mono.caption', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, [s.command, ...s.args].join(' ')),
+          h('div.lbl', h('div', s.name, s.url ? h('span.badge', 'HTTP') : null,
+            Object.keys(s.env || {}).length ? h('span.badge', L(`環境変数 ${Object.keys(s.env).length}`, `${Object.keys(s.env).length} env`)) : null,
+            Object.keys(s.headers || {}).length ? h('span.badge', L(`見出し ${Object.keys(s.headers).length}`, `${Object.keys(s.headers).length} headers`)) : null),
+            h('div.mono.caption', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, s.url || [s.command, ...s.args].join(' ')),
             S.mcpProblems[s.name] ? h('div.caption.c-pink', S.mcpProblems[s.name]) : null),
           toggle(s.enabled, (v) => setConfig((c) => (c.agent.mcp[i].enabled = v))),
+          h('button.link-btn', { title: L('直す', 'Edit'), onclick: () => mcpDialog(i) }, icon('pencil')),
           h('button.link-btn', { title: L('消す', 'Delete'), onclick: () => setConfig((c) => c.agent.mcp.splice(i, 1)) }, icon('trash')))),
-        h('div.line', mcpName, mcpCmd, mcpArgs, h('button.btn', { onclick: () => {
-          const name = mcpName.value.trim(), command = mcpCmd.value.trim();
-          if (!name || !command || S.config.agent.mcp.some((s) => s.name === name)) return;
-          setConfig((c) => c.agent.mcp.push({ name, command, args: mcpArgs.value.split(' ').filter(Boolean), env: {}, enabled: true }));
-        } }, L('足す', 'Add'))),
-        note(L('MCP のプログラムは、あなたの PC で囲いなしに動きます。信頼できるものだけを足してください。読むだけと示された道具以外は、使う前にたずねます。', 'MCP programs run on your PC without a sandbox. Add only ones you trust. Tools not marked read-only ask before use.')),
+        h('div.line', { style: { justifyContent: 'flex-end' } }, h('button.btn', { onclick: () => mcpDialog(-1) }, L('MCP を足す…', 'Add MCP server…'))),
+        note(L('MCP のプログラムは、あなたの PC で囲いなしに動きます。HTTP の MCP には、AI が道具に渡す内容が送られます。信頼できるものだけを足してください。読むだけと示された道具以外は、使う前にたずねます。', 'MCP programs run on your PC without a sandbox, and HTTP MCP servers receive what the AI passes to their tools. Add only ones you trust. Tools not marked read-only ask before use.')),
       ]),
     ];
   },
@@ -674,6 +671,83 @@ function newSkill() {
         showError(String(e));
       }
     } },
+    { label: L('やめる', 'Cancel'), cancel: true },
+  ], box);
+}
+
+/** 「KEY=値」の行を表にする（sep は = か :） */
+function parsePairs(text, sep) {
+  const out = {};
+  for (const raw of text.split('\n')) {
+    const l = raw.trim();
+    if (!l || l.startsWith('#')) continue;
+    const i = l.indexOf(sep);
+    if (i <= 0) continue;
+    out[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+  }
+  return out;
+}
+function pairsText(obj, sep) {
+  return Object.entries(obj || {}).map(([k, v]) => k + sep + (sep === ':' ? ' ' : '') + v).join('\n');
+}
+/** 引数を分ける（"..." で囲めば空白を含められる） */
+function splitArgs(text) {
+  const out = [];
+  const re = /"([^"]*)"|(\S+)/g;
+  let m;
+  while ((m = re.exec(text))) out.push(m[1] !== undefined ? m[1] : m[2]);
+  return out;
+}
+function joinArgs(args) {
+  return (args || []).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
+}
+
+/** MCP を足す・直す（i が -1 なら足す） */
+function mcpDialog(i) {
+  const old = i >= 0 ? S.config.agent.mcp[i] : { name: '', command: '', args: [], env: {}, headers: {}, enabled: true };
+  let kind = old.url ? 'http' : 'command';
+  const name = h('input', { type: 'text', value: old.name, placeholder: L('名前（例：github）', 'Name (e.g. github)'), spellcheck: false });
+  const command = h('input', { type: 'text', value: old.command, placeholder: L('コマンド（例：npx）', 'Command (e.g. npx)'), spellcheck: false });
+  const args = h('input', { type: 'text', value: joinArgs(old.args), placeholder: L('引数（例：-y @modelcontextprotocol/server-github）', 'Arguments (e.g. -y @modelcontextprotocol/server-github)'), spellcheck: false });
+  const env = h('textarea.field.mono', { value: pairsText(old.env, '='), placeholder: 'GITHUB_TOKEN=ghp_…', spellcheck: false, style: { minHeight: '64px' } });
+  const url = h('input', { type: 'text', value: old.url || '', placeholder: 'https://example.com/mcp', spellcheck: false });
+  const headers = h('textarea.field.mono', { value: pairsText(old.headers, ':'), placeholder: 'Authorization: Bearer …', spellcheck: false, style: { minHeight: '64px' } });
+  const err = h('div.caption.c-pink');
+  const cmdPart = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } }, command, args,
+    h('div.caption', L('環境変数（1 行に 1 つ、KEY=値）', 'Environment variables (one per line, KEY=value)')), env);
+  const httpPart = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } }, url,
+    h('div.caption', L('見出し（1 行に 1 つ、名前: 値。API キーなど）', 'Headers (one per line, Name: value, e.g. an API key)')), headers);
+  const show = () => {
+    cmdPart.style.display = kind === 'command' ? 'flex' : 'none';
+    httpPart.style.display = kind === 'http' ? 'flex' : 'none';
+  };
+  const kindSel = select(kind, [['command', L('PC のプログラム（標準入出力）', 'A program on this PC (stdio)')], ['http', L('住所（HTTP）', 'An address (HTTP)')]], (v) => {
+    kind = v;
+    show();
+  });
+  show();
+  const box = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', width: '420px', textAlign: 'left' } }, name, kindSel, cmdPart, httpPart,
+    h('div.caption', L('キーなどの値は、この PC の設定ファイル（config.json）に保存します。', 'Values such as keys are saved in the settings file (config.json) on this PC.')), err);
+  const save = () => {
+    const n = name.value.trim();
+    if (!n) return showError(L('名前を入れてください。', 'Enter a name.'));
+    if (S.config.agent.mcp.some((s, j) => s.name === n && j !== i)) return showError(L('同じ名前があります。', 'That name is already used.'));
+    const entry = { name: n, command: '', args: [], env: {}, enabled: old.enabled !== false };
+    if (kind === 'http') {
+      const u = url.value.trim();
+      if (!/^https?:\/\//.test(u)) return showError(L('住所は https:// で始めてください。', 'The address must start with https://.'));
+      entry.url = u;
+      entry.headers = parsePairs(headers.value, ':');
+    } else {
+      if (!command.value.trim()) return showError(L('コマンドを入れてください。', 'Enter a command.'));
+      entry.command = command.value.trim();
+      entry.args = splitArgs(args.value);
+      entry.env = parsePairs(env.value, '=');
+    }
+    setConfig((c) => (i >= 0 ? (c.agent.mcp[i] = entry) : c.agent.mcp.push(entry)));
+  };
+  alertBox(i >= 0 ? L('MCP を直す', 'Edit MCP server') : L('MCP を足す', 'Add MCP server'), null, [
+    { label: i >= 0 ? L('保存', 'Save') : L('足す', 'Add'), primary: true, run: save },
     { label: L('やめる', 'Cancel'), cancel: true },
   ], box);
 }

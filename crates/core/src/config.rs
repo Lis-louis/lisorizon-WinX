@@ -160,17 +160,30 @@ impl Chat {
     pub const OUTPUT_RANGE: (i64, i64) = (256, 8_192);
 }
 
-/// MCP の道具をくれるプログラム（標準入出力でつなぐ）
+/// MCP の道具をくれるもの。command なら標準入出力で、url なら HTTP（Streamable HTTP）でつなぐ
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MCPServer {
     pub name: String,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// HTTP でつなぐときの住所
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// HTTP でつなぐときに添える見出し（Authorization など）
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+impl MCPServer {
+    pub fn http_url(&self) -> Option<&str> {
+        self.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+    }
 }
 fn yes() -> bool {
     true
