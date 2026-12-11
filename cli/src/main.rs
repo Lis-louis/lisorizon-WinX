@@ -296,9 +296,11 @@ async fn chat(o: &Options, mode: ConversationMode, existing: Option<Conversation
             if slash(&text, &mut s).await? {
                 return Ok(());
             }
-            continue;
+        } else {
+            send(&mut s, StoredMessage::new("user", text)).await;
         }
-        send(&mut s, StoredMessage::new("user", text)).await;
+        // 返事と次の入力欄のあいだを 1 行あける
+        term::err("");
     }
 }
 

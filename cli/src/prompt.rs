@@ -101,11 +101,11 @@ impl Prompt {
             term::out("♪ ");
             return term::read_line().map(Input::Line).unwrap_or(Input::Quit);
         };
-        let mut ed = Editor { buf: start.chars().collect(), pos: 0, up: 0, view, hist: self.history.len(), saved: String::new() };
+        let mut ed = Editor { buf: start.chars().collect(), pos: 0, up: 0, view, hist: self.history.len(), saved: String::new(), queued: None };
         ed.pos = ed.buf.len();
         ed.draw();
         loop {
-            let ev = match event::read() {
+            let ev = match ed.queued.take().map(Ok).unwrap_or_else(event::read) {
                 Ok(e) => e,
                 Err(_) => return ed.finish(Input::Quit),
             };
@@ -132,9 +132,26 @@ struct Editor<'a> {
     view: &'a View,
     hist: usize,
     saved: String,
+    /// Enter のあとに先読みしたキー
+    queued: Option<Event>,
 }
 
 impl Editor<'_> {
+    /// もう次の文字が届いているか（キーを離した知らせは数えない）
+    fn more_typed(&mut self) -> bool {
+        while event::poll(Duration::from_millis(0)).unwrap_or(false) {
+            match event::read() {
+                Ok(Event::Key(k)) if k.kind == KeyEventKind::Release => continue,
+                Ok(e) => {
+                    self.queued = Some(e);
+                    return true;
+                }
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
     fn text(&self) -> String {
         self.buf.iter().collect()
     }
@@ -176,7 +193,7 @@ impl Editor<'_> {
             KeyCode::Char(c) if !ctrl => self.insert(&c.to_string()),
             KeyCode::Enter => {
                 // 貼り付けの途中（すぐ次のキーが来ている）なら、改行として入れる
-                if event::poll(Duration::from_millis(0)).unwrap_or(false) || k.modifiers.contains(KeyModifiers::SHIFT) {
+                if self.more_typed() || k.modifiers.contains(KeyModifiers::SHIFT) {
                     self.insert("\n");
                 } else if self.pos == self.buf.len() && self.buf.last() == Some(&'\\') {
                     // 「\」で終わる行は、次の行に続ける
@@ -263,7 +280,7 @@ impl Editor<'_> {
         s += &term::rule();
         s += "\r\n";
         // 下：モードと使い方
-        let (now, next) = if self.view.work { (L("作業モード", "work mode"), L("会話モードへ", "to chat")) } else { (L("会話モード", "chat mode"), L("作業モードへ", "to work")) };
+        let (now, next) = if self.view.work { (L("作業モード", "work mode"), L("で会話モードへ", "to switch to chat")) } else { (L("会話モード", "chat mode"), L("で作業モードへ", "to switch to work")) };
         let tail = format!(" (shift+tab {}) · /help {} · Ctrl-C {}", next, L("使い方", "commands"), L("終わる", "quit"));
         let tail = term::fit(&tail, w.saturating_sub(5 + term::cols(&now)));
         s += &format!("{}{}", term::sky(&format!("♪♪ {now}")), term::gray(&tail));
