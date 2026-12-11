@@ -4,6 +4,20 @@ Windows 側のコミット：`5c1e326`（ブランチ `windows-port`）
 デザインのイメージ：https://claude.ai/artifact/36AxE3ir6yXLjXpvLb71iY
 
 Windows で CLI の見た目を作り変えました。Mac 版（lisorizon-MLX）にも同じ変更を入れてください。
+
+## いまの状態（2026-12-11）
+
+Mac 版の変更は、Windows で書いてブランチ **`cli-white-blue`**（コミット `b803e9b`、`first-version` から分けた）に置きました。**Windows では Swift をビルドできないので、まだ一度もビルドしていません。**
+Mac でやること：
+
+1. `git fetch && git checkout cli-white-blue` を実行し、`scripts/build.sh` でビルドする。コンパイルエラーが出たら直す。
+2. ターミナルで、下の 3 章「入力欄」の表にあるキーを 1 つずつ試す。`/lang en` も試す。
+3. 問題がなければ `first-version` に入れる。`main` に入れるのは、いつもどおり持ち主の OK をもらってから。
+
+Mac 版での違い：
+- 色の関数の名前は変えていません。名前はそのままで、色だけ変えています（`gold` = 白、`pink` = とても薄い青、`leaf` = 氷のような青）。
+- 入力欄は `Sources/lisorizon/LineEditor.swift` です。termios で生のキー入力にし、貼り付けはブラケットペースト（`ESC[200~`）で受け取ります。
+- `/lang` は CLI の言葉だけを変えます（`CLILanguage`）。core の `AgentRunner.say` は Mac の言語のままです。
 Windows の該当ファイル：`cli/src/term.rs`・`cli/src/prompt.rs`（新規）・`cli/src/main.rs`・`cli/src/session.rs`・`crates/core/src/lang.rs`・`crates/core/src/config.rs`
 
 ## 1. 色（白と青）
