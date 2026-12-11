@@ -2464,7 +2464,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lisorizon"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2480,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "lisorizon-app"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "lisorizon-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2536,7 +2536,7 @@ dependencies = [
 
 [[package]]
 name = "lisorizon-engine"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "lisorizon-procs"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "windows 0.61.3",
 ]
