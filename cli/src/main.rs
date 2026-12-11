@@ -1,8 +1,15 @@
 //! lisorizon：端末から、PC を守りながら AI を使う（lisorizon-winX の CLI）。
 //! AI はアプリの API を通して動くので、保護・メモリの上限・順番待ちがそのまま効く
 
+/// 1 行書く（会話の画面を出しているあいだは、入力欄の上に流す）
+macro_rules! outln {
+    ($($t:tt)*) => {
+        $crate::term::out(&(format!($($t)*) + "\n"))
+    };
+}
+
 mod connection;
-mod prompt;
+mod screen;
 mod session;
 mod term;
 
@@ -186,8 +193,8 @@ fn config(o: &Options) -> R<AppConfig> {
 
 async fn run(o: Options) -> R {
     match o.command.as_str() {
-        "help" => println!("{}", help()),
-        "version" => println!("lisorizon {}", env!("CARGO_PKG_VERSION")),
+        "help" => outln!("{}", help()),
+        "version" => outln!("lisorizon {}", env!("CARGO_PKG_VERSION")),
         "chat" => chat(&o, if o.work { ConversationMode::Work } else { ConversationMode::Chat }, None).await?,
         "agent" => chat(&o, ConversationMode::Work, None).await?,
         "exec" => exec(&o).await?,
@@ -255,52 +262,77 @@ async fn chat(o: &Options, mode: ConversationMode, existing: Option<Conversation
     }
     let mut s = Session::new(cfg, client, conv, true, false);
     banner(&s);
-    if !o.rest.is_empty() {
-        let text = o.rest.join(" ");
-        prompt::echo(&text);
-        send(&mut s, StoredMessage::new("user", text)).await;
+    // 端末でなければ（パイプなど）、ふつうに 1 行ずつ読む
+    if !term::color() || !term::interactive() {
+        return plain_loop(o, &mut s).await;
     }
-    let mut input = Some(prompt::Prompt::default());
-    let mut carry = String::new();
+    let mut rx = screen::start(view(&s));
+    let r = screen_loop(o, &mut s, &mut rx).await;
+    screen::stop();
+    r
+}
+
+fn view(s: &Session) -> screen::View {
+    screen::View {
+        work: s.conversation.mode == ConversationMode::Work,
+        approval: s.conversation.approval.unwrap_or(s.config.agent.approval).as_str().to_string(),
+    }
+}
+
+/// 入力欄をいつも下に出しておく会話（Claude Code と同じ動き）
+async fn screen_loop(o: &Options, s: &mut Session, rx: &mut tokio::sync::mpsc::UnboundedReceiver<screen::Action>) -> R {
+    let mut first = (!o.rest.is_empty()).then(|| o.rest.join(" "));
     loop {
-        let view = prompt::View {
-            work: s.conversation.mode == ConversationMode::Work,
-            approval: s.conversation.approval.unwrap_or(s.config.agent.approval).as_str().to_string(),
+        screen::set_view(view(s));
+        let action = match first.take().or_else(screen::pop_queued) {
+            Some(t) => screen::Action::Submit(t),
+            None => match rx.recv().await {
+                Some(a) => a,
+                None => return Ok(()),
+            },
         };
-        let start = std::mem::take(&mut carry);
-        let mut p = input.take().unwrap_or_default();
-        let (p, got) = tokio::task::spawn_blocking(move || {
-            let got = p.read(&view, start);
-            (p, got)
-        })
-        .await
-        .map_err(|e| CLIError::new(e.to_string()))?;
-        input = Some(p);
-        let text = match got {
-            prompt::Input::Quit => return Ok(()),
-            prompt::Input::Toggle(rest) => {
-                carry = rest;
-                toggle_mode(o, &mut s);
-                continue;
+        match action {
+            screen::Action::Quit => return Ok(()),
+            screen::Action::Toggle => toggle_mode(o, s),
+            screen::Action::Submit(text) => {
+                screen::echo(&text);
+                if text.starts_with('/') {
+                    if slash(&text, s).await? {
+                        return Ok(());
+                    }
+                } else {
+                    let t0 = std::time::Instant::now();
+                    let stopped = send(s, StoredMessage::new("user", text)).await;
+                    if !stopped {
+                        screen::done(t0);
+                    }
+                }
             }
-            prompt::Input::Line(l) => l.trim().to_string(),
+        }
+    }
+}
+
+/// 端末でないとき：「♪」を出して 1 行ずつ読む
+async fn plain_loop(o: &Options, s: &mut Session) -> R {
+    if !o.rest.is_empty() {
+        send(s, StoredMessage::new("user", o.rest.join(" "))).await;
+    }
+    loop {
+        term::out(if s.conversation.mode == ConversationMode::Work { "work ♪  " } else { "♪  " });
+        let Some(line) = tokio::task::spawn_blocking(term::read_line).await.ok().flatten() else {
+            return Ok(());
         };
+        let text = line.trim().to_string();
         if text.is_empty() {
             continue;
         }
-        if let Some(p) = input.as_mut() {
-            p.remember(&text);
-        }
-        prompt::echo(&text);
         if text.starts_with('/') {
-            if slash(&text, &mut s).await? {
+            if slash(&text, s).await? {
                 return Ok(());
             }
         } else {
-            send(&mut s, StoredMessage::new("user", text)).await;
+            send(s, StoredMessage::new("user", text)).await;
         }
-        // 返事と次の入力欄のあいだを 1 行あける
-        term::err("");
     }
 }
 
@@ -324,9 +356,14 @@ fn toggle_mode(o: &Options, s: &mut Session) {
     term::note(&(L("作業フォルダ：", "work folder: ") + &tilde(c.workspace.as_deref().unwrap_or(""))));
 }
 
-async fn send(s: &mut Session, m: StoredMessage) {
-    if let Err(e) = s.send(m).await {
-        term::err(&format!("{}{}", term::red(&L("エラー：", "error: ")), CLIError::from(e).message));
+/// 送って答えを待つ。止めたら true
+async fn send(s: &mut Session, m: StoredMessage) -> bool {
+    match s.send(m).await {
+        Ok(stopped) => stopped,
+        Err(e) => {
+            term::err(&format!("{}{}", term::red(&L("エラー：", "error: ")), CLIError::from(e).message));
+            false
+        }
     }
 }
 
@@ -370,7 +407,9 @@ fn banner(s: &Session) {
     let ver = env!("CARGO_PKG_VERSION");
     let sep = term::gray(" · ");
     let mode = if c.mode == ConversationMode::Work { L("作業モード", "work mode") } else { L("会話モード", "chat mode") };
-    let folder = c.workspace.clone().or_else(|| std::env::current_dir().ok().map(|d| d.display().to_string())).unwrap_or_default();
+    // いまのフォルダは、本当の大文字・小文字で（作業フォルダの表示とそろえる）
+    let here = std::env::current_dir().ok().map(|d| std::fs::canonicalize(&d).unwrap_or(d).display().to_string().trim_start_matches(r"\\?\").to_string());
+    let folder = c.workspace.clone().or(here).unwrap_or_default();
     let info = [
         String::new(),
         format!("{} {}  {}", term::bold(&term::white("lisorizon")), term::gray(&format!("v{ver}")), term::pale("りぞりぞん")),
@@ -392,7 +431,7 @@ async fn slash(text: &str, s: &mut Session) -> R<bool> {
     };
     match cmd {
         "/quit" | "/exit" | "/q" => return Ok(true),
-        "/help" => println!("{}", slash_help()),
+        "/help" => outln!("{}", align_help(&slash_help())),
         "/new" => {
             let c = &s.conversation;
             s.conversation = Conversation::new(c.mode, c.model.clone(), c.workspace.clone());
@@ -462,7 +501,11 @@ async fn slash(text: &str, s: &mut Session) -> R<bool> {
         "/memory" => memory_command(&arg.split_whitespace().map(String::from).collect::<Vec<_>>())?,
         "/attach" => {
             let a = attachments::load(std::path::Path::new(arg)).map_err(CLIError::new)?;
-            let q = tokio::task::spawn_blocking(|| term::ask(&L("この添付について聞くこと：", "What to ask about it:"))).await.ok().flatten();
+            let q = if screen::active() {
+                screen::ask(L("この添付について聞くこと（Enter で送る）", "What to ask about it (Enter to send)")).await
+            } else {
+                tokio::task::spawn_blocking(|| term::ask(&L("この添付について聞くこと：", "What to ask about it:"))).await.ok().flatten()
+            };
             if let Some(q) = q {
                 send(s, StoredMessage::user(q, vec![a])).await;
             }
@@ -481,7 +524,7 @@ async fn slash(text: &str, s: &mut Session) -> R<bool> {
                 term::note(&L("スキルはまだありません。アプリの設定の「エージェント」で足せます。", "No skills yet. Add them in the app's Agent settings."));
             }
             for k in list {
-                println!("/{:<18} {}", k.name, k.description);
+                outln!("/{:<18} {}", k.name, k.description);
             }
         }
         _ => {
@@ -526,7 +569,7 @@ async fn exec(o: &Options) -> R {
         conv.tools = o.tools;
     }
     let mut s = Session::new(cfg, client, conv, term::has_tty(), o.json);
-    s.send(StoredMessage::new("user", prompt)).await?;
+    let _ = s.send(StoredMessage::new("user", prompt)).await?;
     let answer = s.conversation.messages.iter().rev().find(|m| m.role == "assistant" && !m.text.is_empty()).map(|m| m.text.clone()).unwrap_or_default();
     if o.json {
         let uses: Vec<Value> = s
@@ -535,7 +578,7 @@ async fn exec(o: &Options) -> R {
             .iter()
             .filter_map(|m| m.tool_use.as_ref().map(|u| json!({"tool": m.tool_name, "summary": u.summary, "status": u.status})))
             .collect();
-        println!("{}", json!({"conversation": s.conversation.id, "model": s.conversation.model, "text": answer, "tools": uses}));
+        outln!("{}", json!({"conversation": s.conversation.id, "model": s.conversation.model, "text": answer, "tools": uses}));
     } else if term::color() || !answer.ends_with('\n') {
         term::out("\n");
     }
@@ -571,7 +614,7 @@ fn history(query: &str) {
     for h in list.iter().take(50) {
         let when = h.updated.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M");
         let mode = if h.mode == ConversationMode::Work { "work" } else { "chat" };
-        println!("{}  {when}  {mode}  {}", &h.id.to_string()[..8], h.title);
+        outln!("{}  {when}  {mode}  {}", &h.id.to_string()[..8], h.title);
     }
 }
 
@@ -621,7 +664,7 @@ async fn models(o: &Options) -> R {
 async fn list_models(client: &APIClient, json_out: bool) -> R {
     let s = client.get("/api/v1/status").await?;
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
+        outln!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
         return Ok(());
     }
     let models = s["models"].as_array().cloned().unwrap_or_default();
@@ -637,7 +680,7 @@ async fn list_models(client: &APIClient, json_out: bool) -> R {
             _ => String::new(),
         };
         let fits = if m["fits"] == json!(false) { term::yellow(&L("  大きすぎ", "  too large")) } else { String::new() };
-        println!("{mark}{}  {}{ctx}{fits}", m["id"].as_str().unwrap_or(""), term::dim(&size));
+        outln!("{mark}{}  {}{ctx}{fits}", m["id"].as_str().unwrap_or(""), term::dim(&size));
     }
     Ok(())
 }
@@ -647,7 +690,7 @@ async fn status(o: &Options) -> R {
     let client = connection::connect(&cfg, false).await?;
     let s = client.get("/api/v1/status").await?;
     if o.json {
-        println!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
+        outln!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
         return Ok(());
     }
     let p = &s["protection"];
@@ -666,25 +709,25 @@ async fn status(o: &Options) -> R {
     if let Some(w) = p["swap_gb"].as_f64() {
         line += &format!("{}{w:.1} GB", L("  スワップ ", "  swap "));
     }
-    println!("{line}");
+    outln!("{line}");
     if let Some(r) = p["reasons"].as_array().filter(|r| !r.is_empty()) {
-        println!("{}", term::dim(&format!("  {}", r.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))));
+        outln!("{}", term::dim(&format!("  {}", r.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))));
     }
     if let Some(models) = s["models"].as_array() {
         let loaded: Vec<&str> = models.iter().filter(|m| m["state"].as_str() != Some("not_loaded")).filter_map(|m| m["id"].as_str()).collect();
-        println!("{}{}", L("読み込み済み：", "Loaded: "), if loaded.is_empty() { "-".to_string() } else { loaded.join(", ") });
+        outln!("{}{}", L("読み込み済み：", "Loaded: "), if loaded.is_empty() { "-".to_string() } else { loaded.join(", ") });
     }
     if let Some(w) = s["waiting"].as_u64().filter(|w| *w > 0) {
-        println!("{}{w}", L("順番待ち：", "Waiting: "));
+        outln!("{}{w}", L("順番待ち：", "Waiting: "));
     }
-    println!("API: {}/v1  (lisorizon-winX {})", client.base(), s["version"].as_str().unwrap_or("?"));
+    outln!("API: {}/v1  (lisorizon-winX {})", client.base(), s["version"].as_str().unwrap_or("?"));
     Ok(())
 }
 
 async fn serve() -> R {
     let cfg = config::file::load().unwrap_or_default();
     let client = connection::connect(&cfg, true).await?;
-    println!("{}{}/v1", L("API が動いています：", "API is running: "), client.base());
+    outln!("{}{}/v1", L("API が動いています：", "API is running: "), client.base());
     Ok(())
 }
 
@@ -693,12 +736,12 @@ async fn serve() -> R {
 fn config_command(o: &Options) -> R {
     let mut c = config::file::load().unwrap_or_default();
     match o.rest.first().map(String::as_str).unwrap_or("list") {
-        "list" | "show" => println!("{}", serde_json::to_string_pretty(&config::file::get(&c, "")?).unwrap_or_default()),
-        "path" => println!("{}", paths::config().display()),
+        "list" | "show" => outln!("{}", serde_json::to_string_pretty(&config::file::get(&c, "")?).unwrap_or_default()),
+        "path" => outln!("{}", paths::config().display()),
         "get" => {
             let [_, key] = o.rest.as_slice() else { return Err(CLIError::usage("lisorizon config get <key>")) };
             let v = config::file::get(&c, key)?;
-            println!("{}", v.as_str().map(String::from).unwrap_or_else(|| serde_json::to_string_pretty(&v).unwrap_or_default()));
+            outln!("{}", v.as_str().map(String::from).unwrap_or_else(|| serde_json::to_string_pretty(&v).unwrap_or_default()));
         }
         "set" => {
             if o.rest.len() < 3 {
@@ -747,7 +790,7 @@ fn memory_command(rest: &[String]) -> R {
                 term::note(&L("覚えていることはありません。", "Nothing saved."));
             }
             for i in items {
-                println!("{}  {}", &i.id.to_string()[..8], i.text);
+                outln!("{}  {}", &i.id.to_string()[..8], i.text);
             }
         }
         "add" => m.add(&rest[1..].join(" "))?,
@@ -824,6 +867,17 @@ The AI runs through the app's API, so PC protection, memory limits and queueing 
 Settings are shared with the app ({path})."#
         ),
     )
+}
+
+/// 「コマンド  説明」の説明の頭を、表示の幅でそろえる（全角は 2 マス）
+fn align_help(text: &str) -> String {
+    text.lines()
+        .map(|l| match l.split_once("  ") {
+            Some((cmd, desc)) => format!("{cmd}{}{}", " ".repeat(20usize.saturating_sub(term::cols(cmd)).max(1)), desc.trim_start()),
+            None => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn slash_help() -> String {

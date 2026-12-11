@@ -52,11 +52,20 @@ pub fn cyan(s: &str) -> String {
 }
 
 pub fn out(s: &str) {
+    // 会話の画面を出しているあいだは、入力欄の上に流す
+    if crate::screen::active() {
+        crate::screen::print(s);
+        return;
+    }
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(s.as_bytes());
     let _ = o.flush();
 }
 pub fn err(s: &str) {
+    if crate::screen::active() {
+        crate::screen::print(&format!("{s}\n"));
+        return;
+    }
     let mut e = std::io::stderr().lock();
     let _ = writeln!(e, "{s}");
 }
@@ -142,6 +151,23 @@ pub fn width() -> usize {
     std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()).filter(|w: &usize| *w >= 20).unwrap_or(80)
 }
 
+/// カーソルのある行（窓の上から 0 始まり）と、窓の高さ
+pub fn cursor_row() -> Option<(usize, usize)> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Console::*;
+        let h = GetStdHandle(STD_ERROR_HANDLE).ok()?;
+        let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+        GetConsoleScreenBufferInfo(h, &mut info).ok()?;
+        let top = info.srWindow.Top as i32;
+        let height = (info.srWindow.Bottom as i32 - top + 1).max(1) as usize;
+        let row = (info.dwCursorPosition.Y as i32 - top).max(0) as usize;
+        return Some((row.min(height - 1), height));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// lisorizon の青（#4D9FFF）
 pub fn accent(s: &str) -> String {
     paint(s, "38;2;77;159;255")
@@ -203,10 +229,17 @@ pub fn rule() -> String {
 pub struct Spinner {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
+    /// 会話の画面の欄に出している
+    screen: bool,
 }
 
 impl Spinner {
     pub fn start(label: String) -> Option<Spinner> {
+        // 会話の画面では、欄の中に出す
+        if crate::screen::active() {
+            crate::screen::spinner(Some(label));
+            return Some(Spinner { stop: Default::default(), handle: None, screen: true });
+        }
         // 端末に出すときだけ回す（ファイルやパイプに書くと行が残る）
         if !color() || !std::io::stderr().is_terminal() {
             return None;
@@ -221,7 +254,7 @@ impl Spinner {
             while !s2.load(std::sync::atomic::Ordering::SeqCst) {
                 let secs = t0.elapsed().as_secs();
                 let (l, r) = FRAMES[i % FRAMES.len()];
-                let line = format!("\r\x1b[2K{}🔔{} {} {}", accent(l), accent(r), sky(&label), gray(&format!("{secs}s · {}", crate::L("Ctrl-C で止める", "Ctrl-C to stop"))));
+                let line = format!("\r\x1b[2K{}🔔{} {}  {}", accent(l), accent(r), sky(&label), gray(&format!("{secs}s · {}", crate::L("Ctrl-C で止める", "Ctrl-C to stop"))));
                 let mut e = std::io::stderr().lock();
                 let _ = e.write_all(line.as_bytes());
                 let _ = e.flush();
@@ -233,12 +266,16 @@ impl Spinner {
             let _ = e.write_all(b"\r\x1b[2K");
             let _ = e.flush();
         });
-        Some(Spinner { stop, handle: Some(handle) })
+        Some(Spinner { stop, handle: Some(handle), screen: false })
     }
 }
 
 impl Drop for Spinner {
     fn drop(&mut self) {
+        if self.screen {
+            crate::screen::spinner(None);
+            return;
+        }
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -270,6 +307,71 @@ pub fn ice(s: &str) -> String {
 /// 帯の背景（濃い紺）をつける
 pub fn band(s: &str) -> String {
     paint(s, "48;2;20;34;56")
+}
+
+/// 返事を端末の幅で折り返し、続きの行を indent だけ下げる（色の印は幅に数えない）
+pub struct Wrap {
+    col: usize,
+    indent: usize,
+    width: usize,
+    esc: bool,
+    /// いまの行の頭の空白の数（続きの行はここまで下げる）
+    lead: usize,
+    /// まだ行の頭の空白を数えている
+    leading: bool,
+}
+
+impl Wrap {
+    /// start：いまの列（「❀  」のあとなら 3）
+    pub fn new(start: usize, indent: usize) -> Self {
+        Wrap { col: start, indent, width: width().max(indent + 10), esc: false, lead: start, leading: true }
+    }
+
+    pub fn feed(&mut self, s: &str) -> String {
+        let mut out = String::new();
+        for c in s.chars() {
+            if self.esc {
+                out.push(c);
+                if c.is_ascii_alphabetic() {
+                    self.esc = false;
+                }
+                continue;
+            }
+            if c == '\x1b' {
+                self.esc = true;
+                out.push(c);
+                continue;
+            }
+            if c == '\n' {
+                self.col = 0;
+                self.lead = 0;
+                self.leading = true;
+                out.push(c);
+                continue;
+            }
+            if self.leading {
+                if c == ' ' {
+                    self.lead += 1;
+                } else {
+                    self.leading = false;
+                }
+            }
+            let cw = cols(&c.to_string());
+            if self.col + cw > self.width {
+                // 続きの行は、その行の頭の空白にそろえる（箇条書きの中も）
+                let pad = self.lead.max(self.indent).min(self.width / 2);
+                out.push('\n');
+                out += &" ".repeat(pad);
+                self.col = pad;
+                if c == ' ' {
+                    continue;
+                }
+            }
+            out.push(c);
+            self.col += cw;
+        }
+        out
+    }
 }
 
 /// 流れてくる返事に色をつける（コード・見出し・箇条書き・太字）
@@ -315,7 +417,10 @@ impl Markdown {
                 out += &gray(&t);
             } else if !self.fence {
                 self.inline = !self.inline;
-                out += &gray(&t);
+                // 色が付くなら、印（`）は見せない
+                if !color() {
+                    out += &t;
+                }
             } else {
                 out += &ice(&t);
             }
@@ -325,7 +430,10 @@ impl Markdown {
             let t = "*".repeat(self.stars);
             if self.stars >= 2 && !self.fence && !self.inline {
                 self.bold = !self.bold;
-                out += &gray(&t);
+                // 色が付くなら、印（**）は見せない
+                if !color() {
+                    out += &t;
+                }
             } else {
                 out += &self.style(&t);
             }
@@ -334,7 +442,7 @@ impl Markdown {
         out
     }
 
-    /// 1 かたまり分を色つきの文にする（改行のあとは 2 文字下げる）
+    /// 1 かたまり分を色つきの文にする（改行のあとは「❀  」の幅だけ 3 文字下げる）
     pub fn feed(&mut self, text: &str) -> String {
         let mut out = String::new();
         let mut chars = text.chars().peekable();
@@ -374,7 +482,7 @@ impl Markdown {
             }
             out += &self.flush();
             if c == '\n' {
-                out += "\n  ";
+                out += "\n   ";
                 self.line_start = true;
                 self.heading = false;
                 self.inline = false;
@@ -430,10 +538,29 @@ mod tests {
     }
 
     #[test]
+    fn wrap_indents_continuation() {
+        let mut w = super::Wrap::new(3, 3);
+        w.width = 10;
+        assert_eq!(w.feed("abcdefghij"), "abcdefg\n   hij");
+        // 頭の空白が多い行は、そこまで下げる
+        let mut w = super::Wrap::new(3, 3);
+        w.width = 12;
+        assert_eq!(w.feed("x\n     abcdefghij"), "x\n     abcdefg\n     hij");
+        // 色の印は幅に数えない。全角は 2
+        let mut w = super::Wrap::new(3, 3);
+        w.width = 10;
+        assert_eq!(w.feed("\x1b[1mab\x1b[0mあいう"), "\x1b[1mab\x1b[0mあい\n   う");
+        // 改行のあとは数えなおす
+        let mut w = super::Wrap::new(3, 3);
+        w.width = 10;
+        assert_eq!(w.feed("ab\n   cdefgh"), "ab\n   cdefgh");
+    }
+
+    #[test]
     fn bullets_split_across_chunks() {
         assert_eq!(run(&["*", "   a
 ", "-", " b"]), "•   a
-  • b");
+   • b");
         assert_eq!(run(&["**bold** x"]), "**bold** x");
         assert_eq!(run(&["-1 and *x"]), "-1 and *x");
         assert_eq!(run(&["*"]), "*");

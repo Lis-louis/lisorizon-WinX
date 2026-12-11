@@ -22,6 +22,8 @@ struct Line {
     told_no_tty: bool,
     spinner: Option<term::Spinner>,
     md: Option<term::Markdown>,
+    /// 返事の折り返し（続きの行も「❀  」の後ろにそろえる）
+    wrap: Option<term::Wrap>,
 }
 
 pub struct CLIHost {
@@ -45,8 +47,14 @@ impl CLIHost {
         let mut l = self.line.lock();
         l.spinner = None;
         if let Some(mut md) = l.md.take() {
-            term::out(&md.finish());
+            let tail = md.finish();
+            let tail = match l.wrap.as_mut() {
+                Some(w) => w.feed(&tail),
+                None => tail,
+            };
+            term::out(&tail);
         }
+        l.wrap = None;
         if l.thinking || l.wrote {
             term::out("\n");
             l.thinking = false;
@@ -81,7 +89,7 @@ impl AgentHost for CLIHost {
             return ApprovalDecision::Deny;
         }
         self.end_line();
-        let head = L("🔔 許可が必要です", "🔔 Permission needed");
+        let head = L("🔔  許可が必要です", "🔔  Permission needed");
         let what = term::fit(&r.summary, term::width().saturating_sub(8));
         term::err(&term::boxed(&[(head.clone(), term::bold(&term::white(&head))), (what.clone(), what)], term::accent));
         if let Some(d) = r.detail.as_deref().filter(|d| !d.is_empty()) {
@@ -94,6 +102,20 @@ impl AgentHost for CLIHost {
             }
         }
         let memory = r.risk == ToolRisk::Memory;
+        // 会話の画面では、入力欄のところで ↑↓ か数字で選ぶ
+        if crate::screen::active() {
+            let mut options = vec![L("はい", "Yes")];
+            if !memory {
+                options.push(L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session"));
+            }
+            options.push(L("いいえ", "No"));
+            let n = options.len();
+            return match crate::screen::choose(options).await {
+                Some(0) => ApprovalDecision::Allow,
+                Some(1) if n == 3 => ApprovalDecision::AllowForConversation,
+                _ => ApprovalDecision::Deny,
+            };
+        }
         term::err(&format!("  {} {}", term::ice("1."), term::ice(&L("はい", "Yes"))));
         if !memory {
             term::err(&format!("  {} {}", term::sky("2."), term::sky(&L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session"))));
@@ -129,10 +151,16 @@ impl AgentHost for CLIHost {
                 if !thinking.is_empty() && self.show_thinking {
                     l.spinner = None;
                     if !l.thinking {
-                        term::out(&format!("{} ", term::sky("∘")));
+                        term::out(&format!("{}  ", term::sky("∘")));
                         l.thinking = true;
+                        l.wrap = Some(term::Wrap::new(3, 3));
                     }
-                    term::out(&term::rgb(&thinking.replace('\n', "\n  "), 130, 145, 175));
+                    let shown = term::rgb(&thinking.replace('\n', "\n   "), 130, 145, 175);
+                    let shown = match l.wrap.as_mut() {
+                        Some(w) => w.feed(&shown),
+                        None => shown,
+                    };
+                    term::out(&shown);
                 }
                 if !text.is_empty() {
                     l.spinner = None;
@@ -142,11 +170,17 @@ impl AgentHost for CLIHost {
                     }
                     let first = !l.wrote;
                     if first {
-                        term::out(&format!("{} ", term::pale("❀")));
+                        term::out(&format!("{}  ", term::pale("❀")));
                         l.wrote = true;
+                        l.wrap = Some(term::Wrap::new(3, 3));
                     }
                     let md = l.md.get_or_insert_with(term::Markdown::new);
-                    term::out(&md.feed(if first { text.trim_start_matches('\n') } else { &text }));
+                    let shown = md.feed(if first { text.trim_start_matches('\n') } else { &text });
+                    let shown = match l.wrap.as_mut() {
+                        Some(w) => w.feed(&shown),
+                        None => shown,
+                    };
+                    term::out(&shown);
                 }
             }
             AgentEvent::Append(m) if m.role == "tool" => {
@@ -158,7 +192,8 @@ impl AgentHost for CLIHost {
                     _ => term::red("●"),
                 };
                 let summary = m.tool_use.as_ref().map(|u| u.summary.clone()).or(m.tool_name.clone()).unwrap_or_default();
-                term::err(&format!("{dot} {}", tool_title(&summary)));
+                // ● は Windows Terminal の字体で幅広に描かれるので、2 マスあける
+                term::err(&format!("{dot}  {}", tool_title(&summary)));
                 let corner = term::gray("  └ ");
                 let pad = "    ";
                 if m.tool_name.as_deref() == Some("update_plan") && status == Some(ToolStatus::Done) {
@@ -255,8 +290,8 @@ impl Session {
         }
     }
 
-    /// 1 つの発言を送って、答え終わるまで待つ。Ctrl-C で止める
-    pub async fn send(&mut self, mut message: StoredMessage) -> anyhow::Result<()> {
+    /// 1 つの発言を送って、答え終わるまで待つ。Ctrl-C・Esc で止める（止めたら true）
+    pub async fn send(&mut self, mut message: StoredMessage) -> anyhow::Result<bool> {
         let mut ctx = self.context();
         ctx.checkpoint = Some(lisorizon_core::checkpoint::Recorder::new(self.conversation.id, message.id));
         if message.role == "user" && message.skill.is_none() {
@@ -287,12 +322,12 @@ impl Session {
             Some(Ok(c)) => {
                 self.conversation = c;
                 self.save();
-                Ok(())
+                Ok(false)
             }
             Some(Err(e)) => Err(e),
             None => {
-                term::note(&L("（止めました）", "(stopped)"));
-                Ok(())
+                term::err(&format!("  {}", term::gray(&L("└ 止めました · 次はどうしますか？", "└ Interrupted · What should lisorizon do instead?"))));
+                Ok(true)
             }
         }
     }
