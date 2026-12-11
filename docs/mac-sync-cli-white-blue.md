@@ -177,3 +177,11 @@ Mac のブランチ `cli-white-blue`（b803e9b）には、まだ入っていま�
 - 作業モードの指示に「コードを返事に貼らずに write_file で保存する」「終わるまで自分で続ける」を足した。
 - 最初から入るスキル `build`（`crates/core/src/builtin_skills/build.md`）。利用者のスキルの置き場所に 1 回だけ置く（消されたら戻さない）。
 - スキルの名前がツールとして呼ばれたら、use_skill として扱う。
+
+## 追記 3（2026-12-11、0.1.14）：頼みに合うモデルをすすめる
+
+- core `recommend.rs` の `need(text, work, has_image)` と `suggest(need, work, current, installed)`（テストつき）。
+  - need：作る・コードの言葉 → Build、作業モード → Build、考える言葉か 600 字より長い → Think、画像 → Vision、30 字以下 → Quick、ほかは聞かない。
+  - suggest：動かせる（fits）モデルのうち、Build は文脈 16k 以上で最も大きいもの、Think は 8k 以上で最も大きいもの、Quick は最も小さいもの、Vision は画像を読める最も小さいもの。Build・Think はいまより 1.3 倍以上大きいとき、Quick はいまが 1.8 倍以上大きいときだけすすめる。
+- CLI：送る前に `/api/v1/status` の models を読み、すすめるものがあれば「◆ この頼みには ○○ のほうがよいと思います／理由／いま：△△ · 切り替えますか？」と出し、欄の中で「はい、切り替えて送る／いいえ、このまま送る／この会話ではもう聞かない」を選ぶ。「いいえ」のモデルはその会話では聞かない。
+- `/suggest on|off`（設定 `cli.suggestModel`、はじめは on）。
