@@ -151,21 +151,22 @@ pub fn width() -> usize {
     std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()).filter(|w: &usize| *w >= 20).unwrap_or(80)
 }
 
-/// カーソルのある行（窓の上から 0 始まり）と、窓の高さ
-pub fn cursor_row() -> Option<(usize, usize)> {
+/// 窓の高さ（行）
+pub fn height() -> usize {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Console::*;
-        let h = GetStdHandle(STD_ERROR_HANDLE).ok()?;
-        let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
-        GetConsoleScreenBufferInfo(h, &mut info).ok()?;
-        let top = info.srWindow.Top as i32;
-        let height = (info.srWindow.Bottom as i32 - top + 1).max(1) as usize;
-        let row = (info.dwCursorPosition.Y as i32 - top).max(0) as usize;
-        return Some((row.min(height - 1), height));
+        if let Ok(h) = GetStdHandle(STD_ERROR_HANDLE) {
+            let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+            if GetConsoleScreenBufferInfo(h, &mut info).is_ok() {
+                let n = (info.srWindow.Bottom as i32 - info.srWindow.Top as i32 + 1).max(1) as usize;
+                if n >= 5 {
+                    return n;
+                }
+            }
+        }
     }
-    #[allow(unreachable_code)]
-    None
+    std::env::var("LINES").ok().and_then(|c| c.parse().ok()).filter(|h: &usize| *h >= 5).unwrap_or(24)
 }
 
 /// lisorizon の青（#4D9FFF）

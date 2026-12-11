@@ -226,8 +226,34 @@ fn scan_dir(dir: &Path, source: SkillSource, out: &mut Vec<Skill>) {
     }
 }
 
+/// アプリに入っているスキル（名前, SKILL.md）
+const BUILTIN: &[(&str, &str)] = &[("build", include_str!("builtin_skills/build.md"))];
+
+/// 入っているスキルを、利用者のスキルの置き場所に 1 回だけ置く（消されたら、もう置かない。手順書が新しくなったら置きなおす）
+fn install_builtin() {
+    let root = user_dir();
+    for (name, text) in BUILTIN {
+        let mark = root.join(format!(".builtin-{name}"));
+        let version = format!("{:x}", text.len() as u64 * 31 + text.bytes().map(u64::from).sum::<u64>());
+        let old = std::fs::read_to_string(&mark).ok();
+        if old.as_deref() == Some(version.as_str()) {
+            continue;
+        }
+        let dir = root.join(name);
+        let file = dir.join("SKILL.md");
+        // 初めてか、前に置いたものがまだあるときだけ（利用者が消したものは戻さない）
+        if old.is_none() || file.exists() {
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let _ = std::fs::write(&file, text);
+            }
+        }
+        let _ = std::fs::write(&mark, version);
+    }
+}
+
 /// 見つかるスキルすべて（作業フォルダのものを先に。同じ名前は先のものを使う）
 pub fn scan(workspace: Option<&Path>) -> Vec<Skill> {
+    install_builtin();
     let mut out = vec![];
     if let Some(w) = workspace {
         for d in workspace_dirs(w) {

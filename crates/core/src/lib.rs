@@ -22,6 +22,7 @@ pub mod sandbox;
 pub mod schedule;
 pub mod scheduling;
 pub mod skills;
+pub mod textcalls;
 pub mod tools;
 pub mod updates;
 

@@ -317,6 +317,10 @@ impl AgentRunner {
         let approval = c.approval.unwrap_or(self.config().agent.approval);
         let max_steps = self.config().agent.max_steps.max(1) as usize;
         let mut retried = false;
+        // 小さいモデルが道具を使わずに止まったとき、続けるよう 1 回だけ促す（会話には残さない）
+        let mut nudge: Option<String> = None;
+        let mut nudged = 0;
+        let mut used_tools = false;
         for step in 0..max_steps {
             let limit = self.client.context_limit(c.model.as_deref(), self.task()).await;
             if self.config().chat.auto_compact && self.estimate(&c, use_tools) > (limit as f64 * 0.8) as usize {
@@ -327,9 +331,13 @@ impl AgentRunner {
             self.emit(&mut c, AgentEvent::Status(AgentStatus::Thinking)).await;
             self.emit(&mut c, AgentEvent::Append(StoredMessage::new("assistant", ""))).await;
             let mut calls: Vec<FunctionCall> = vec![];
+            let mut messages = self.prompt(&c);
+            if let Some(n) = nudge.take() {
+                messages.push(json!({"role": "user", "content": n}));
+            }
             let body = CompletionBody {
                 model: c.model.clone(),
-                messages: self.prompt(&c),
+                messages,
                 tools: if use_tools { self.tools.iter().map(|t| t.spec().json()).collect() } else { vec![] },
                 temperature: self.config().chat.temperature,
                 max_tokens: self.config().chat.max_output_tokens as u32,
@@ -370,13 +378,25 @@ impl AgentRunner {
                 }
                 return Err(e);
             }
+            let text = c.messages.last().filter(|m| m.role == "assistant").map(|m| m.text.clone()).unwrap_or_default();
+            if calls.is_empty() && use_tools {
+                // 道具を呼ばずに、文の中に呼び出しを書いてしまった
+                let specs: Vec<ToolSpec> = self.tools.iter().map(|t| t.spec().clone()).collect();
+                calls = crate::textcalls::salvage(&text, &specs);
+            }
             if !calls.is_empty() {
                 self.emit(&mut c, AgentEvent::ToolCalls(calls.clone())).await;
             }
             if calls.is_empty() {
+                if let Some(n) = self.nudge_for(&c, &text, used_tools).filter(|_| use_tools && nudged < 2 && step + 1 < max_steps) {
+                    nudged += 1;
+                    nudge = Some(n);
+                    continue;
+                }
                 self.run_stop_hooks(&c).await;
                 return Ok(c);
             }
+            used_tools = true;
             let conv = c.id.to_string();
             for call in &calls {
                 let result = self.use_tool(call, approval, &conv).await;
@@ -388,6 +408,24 @@ impl AgentRunner {
             }
         }
         Ok(c)
+    }
+
+    /// 道具を使わずに止まったが、まだ終わっていなさそうなとき、続けさせる一言
+    fn nudge_for(&self, c: &Conversation, text: &str, used_tools: bool) -> Option<String> {
+        let has = |n: &str| self.tools.iter().any(|t| t.spec().name == n);
+        let work = c.mode == ConversationMode::Work;
+        let code = text.contains("```");
+        let names_tool = self.tools.iter().any(|t| text.contains(&t.spec().name));
+        if work && code && has("write_file") && !used_tools {
+            return Some("(from the app) You only showed code; nothing was saved. Do not paste code into the reply. Call write_file now to save it into the work folder, then run it with run_command if it can be checked, and keep going until the task is finished.".into());
+        }
+        if names_tool {
+            return Some("(from the app) You described a tool call in text, but no tool ran. Call the tool now using the tool-calling format, not text or JSON in the reply, and keep going until the task is finished.".into());
+        }
+        if work && !used_tools && has("write_file") && looks_unfinished(text) {
+            return Some("(from the app) Don't stop to announce a plan. Do the work now with the tools, step by step, until the task is finished.".into());
+        }
+        None
     }
 
     /// 道具を 1 回使い、結果の発言を返す
@@ -403,6 +441,17 @@ impl AgentRunner {
     }
 
     async fn use_tool(&mut self, call: &FunctionCall, approval: ApprovalMode, conv: &str) -> StoredMessage {
+        // 小さいモデルはスキルの名前を道具の名前として呼ぶことがある：use_skill として扱う
+        let redirected;
+        let call = if !self.tools.iter().any(|t| t.spec().name == call.name)
+            && self.tools.iter().any(|t| t.spec().name == "use_skill")
+            && self.context.skills.iter().any(|k| k.name == call.name)
+        {
+            redirected = FunctionCall { id: call.id.clone(), name: "use_skill".into(), arguments: json!({"name": call.name}).to_string() };
+            &redirected
+        } else {
+            call
+        };
         let reply = |text: String, status: ToolStatus, summary: String, diff: Option<String>| {
             let mut m = StoredMessage::new("tool", clip(&text));
             m.tool_call_id = Some(call.id.clone());
@@ -505,7 +554,7 @@ impl AgentRunner {
         }
         if let (ConversationMode::Work, Some(w)) = (c.mode, &self.context.workspace) {
             s += &format!(
-                "\n\nYou are working in the folder {}. Paths are relative to it. Carry out the task yourself with the tools: read files with read_file (never ask the user to show them), change them with edit_file or write_file, and run commands with run_command (PowerShell) to check your work. Keep changes small and focused. When done, briefly say what you changed and what you checked.",
+                "\n\nYou are working in the folder {}. Paths are relative to it. Carry out the task yourself with the tools: read files with read_file (never ask the user to show them), change them with edit_file or write_file, and run commands with run_command (PowerShell) to check your work. Keep changes small and focused. Never paste file contents or code into the reply instead of saving it: write it with write_file. Keep going on your own, one tool call after another, until the whole task is finished; don't stop to ask whether to continue. When done, briefly say what you changed and what you checked.",
                 w.display()
             );
             let mut items: Vec<String> = std::fs::read_dir(w)
@@ -631,6 +680,13 @@ impl AgentRunner {
         }
         Ok(Some((summary, old.iter().map(|m| m.id).collect())))
     }
+}
+
+/// 「これからやります」で終わっていて、まだ何もしていなさそうな返事
+fn looks_unfinished(text: &str) -> bool {
+    let t = text.trim_end();
+    let tail: String = t.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
+    ["始めます", "作成します", "書き込みます", "進めます", "実行します", "作ります", "立てます", "Let me", "I will", "I'll", "Next,"].iter().any(|k| tail.contains(k))
 }
 
 pub fn clip(s: &str) -> String {

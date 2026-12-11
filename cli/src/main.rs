@@ -261,12 +261,13 @@ async fn chat(o: &Options, mode: ConversationMode, existing: Option<Conversation
         conv.approval = o.approval;
     }
     let mut s = Session::new(cfg, client, conv, true, false);
-    banner(&s);
     // 端末でなければ（パイプなど）、ふつうに 1 行ずつ読む
     if !term::color() || !term::interactive() {
+        banner(&s);
         return plain_loop(o, &mut s).await;
     }
     let mut rx = screen::start(view(&s));
+    banner(&s);
     let r = screen_loop(o, &mut s, &mut rx).await;
     screen::stop();
     r
@@ -293,7 +294,11 @@ async fn screen_loop(o: &Options, s: &mut Session, rx: &mut tokio::sync::mpsc::U
         };
         match action {
             screen::Action::Quit => return Ok(()),
-            screen::Action::Toggle => toggle_mode(o, s),
+            screen::Action::Toggle => {
+                toggle_mode(o, s);
+                // 切り替えられなかったときも、画面の表示を本当のモードに戻す
+                screen::set_view(view(s));
+            }
             screen::Action::Submit(text) => {
                 screen::echo(&text);
                 if text.starts_with('/') {

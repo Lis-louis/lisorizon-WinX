@@ -1,13 +1,15 @@
 //! 会話の画面：入力欄をいつも端末のいちばん下に出しておく（Claude Code と同じ動き）
 //!
-//! 上には会話が流れ、下の「欄」は毎回描きなおす：
-//!   （すき間）・書きかけの行・考え中の印・順番待ち・許す範囲・線・入力・線・モード
+//! 端末の画面全体を受け持つ（別の画面に切り替える）。上に会話、下に「欄」：
+//!   考え中の印・順番待ち・許す範囲・線・入力・線・モード
+//! 端末のスクロールでは欄ごと流れてしまうので、会話のスクロールはここでする（ホイール・PgUp・PgDn）。
+//! 終わるときに、会話をふつうの画面に書き戻す（端末の履歴に残る）。
 //! 答えている間も入力欄は出たまま。打った言葉は順番待ちに入り、答え終わったら送る。
 //! Esc か Ctrl-C で答えを止める。許可や添付の問いも、この欄で答える。
 
 use crate::term;
 use crate::L;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
 use parking_lot::Mutex;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,8 +43,14 @@ struct Ask {
 }
 
 struct Screen {
-    /// 欄のいちばん上から、カーソルのある行までの数
-    up: usize,
+    /// 会話の行（改行ずつ、色つき）
+    lines: Vec<String>,
+    /// lines を画面の幅で折り返したもの
+    rows: Vec<String>,
+    /// rows を作ったときの幅
+    rows_w: usize,
+    /// いちばん下から何行さかのぼっているか（0 なら最新を見ている）
+    scroll: usize,
     /// 流れてきた返事の、まだ改行の来ていない行（色つき）
     pending: String,
     /// 考え中の印に出す言葉
@@ -86,8 +94,14 @@ fn generating() -> bool {
 pub fn start(view: View) -> mpsc::UnboundedReceiver<Action> {
     let (tx, rx) = mpsc::unbounded_channel();
     let _ = crossterm::terminal::enable_raw_mode();
+    // 別の画面に切り替え、ホイールを受け取る
+    write("\x1b[?1049h\x1b[H\x1b[2J");
+    let _ = crossterm::execute!(std::io::stderr(), crossterm::event::EnableMouseCapture);
     *cell().lock() = Some(Screen {
-        up: 0,
+        lines: vec![],
+        rows: vec![],
+        rows_w: 0,
+        scroll: 0,
         pending: String::new(),
         spinner: None,
         since: None,
@@ -130,12 +144,24 @@ pub fn stop() {
     if !ACTIVE.swap(false, Ordering::SeqCst) {
         return;
     }
-    if let Some(mut s) = cell().lock().take() {
-        let rest = std::mem::take(&mut s.pending);
-        s.clear();
-        if !rest.is_empty() {
-            write(&(rest + "\r\n"));
+    // 先に画面を取り上げる（ほかの糸がこのあと描かないように）。それから元の画面に戻す
+    let taken = cell().lock().take();
+    let _ = crossterm::execute!(std::io::stderr(), crossterm::event::DisableMouseCapture);
+    write("\x1b[?2026l\x1b[?25h\x1b[?1049l");
+    if let Some(mut s) = taken {
+        // 会話をふつうの画面に書き戻す
+        let mut out = String::new();
+        for l in &s.lines {
+            out += l;
+            out += "\r\n";
         }
+        let rest = std::mem::take(&mut s.pending);
+        if !rest.is_empty() {
+            out += &rest;
+            out += "\r\n";
+        }
+        out += "\r\n";
+        write(&out);
     }
     let _ = crossterm::terminal::disable_raw_mode();
 }
@@ -252,7 +278,12 @@ fn keys() {
             match ev {
                 Event::Key(k) if k.kind != KeyEventKind::Release => s.key(k),
                 Event::Paste(t) => s.insert(&t.replace("\r\n", "\n").replace('\r', "\n")),
-                Event::Resize(..) => {}
+                Event::Resize(..) => s.rows_w = 0,
+                Event::Mouse(m) => match m.kind {
+                    MouseEventKind::ScrollUp => s.scroll_by(3),
+                    MouseEventKind::ScrollDown => s.scroll_by(-3),
+                    _ => return,
+                },
                 _ => return,
             }
             s.render("");
@@ -391,6 +422,7 @@ impl Screen {
                     }
                     self.hist = self.history.len();
                     self.set(String::new());
+                    self.scroll = 0;
                     if generating() {
                         self.queued.push(t);
                     } else {
@@ -398,6 +430,10 @@ impl Screen {
                     }
                 }
             }
+            KeyCode::PageUp => self.scroll_by((term::height() / 2) as isize),
+            KeyCode::PageDown => self.scroll_by(-((term::height() / 2) as isize)),
+            KeyCode::End if ctrl => self.scroll = 0,
+            KeyCode::Home if ctrl => self.scroll = usize::MAX / 2,
             KeyCode::BackTab => {
                 self.view.work = !self.view.work;
                 let _ = self.tx.send(Action::Toggle);
@@ -432,99 +468,86 @@ impl Screen {
 
     // MARK: 描く
 
-    /// 欄を消す（カーソルは欄のいちばん上）
-    fn clear(&mut self) {
-        let mut s = String::new();
-        if self.up > 0 {
-            s += &format!("\x1b[{}A", self.up);
-        }
-        s += "\r\x1b[J";
-        write(&s);
-        self.up = 0;
+    fn scroll_by(&mut self, n: isize) {
+        self.scroll = if n >= 0 { self.scroll.saturating_add(n as usize) } else { self.scroll.saturating_sub(n.unsigned_abs()) };
     }
 
-    /// 欄を消し、committed を上に残してから、欄を描きなおす。
-    /// ちらつかないように、1 回の書き出しにまとめ、カーソルを隠し、端末の「まとめて描く」（同期出力）を使う
-    fn render(&mut self, committed: &str) {
+    /// 会話に確定した行を足す
+    fn commit(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n");
+        let mut parts: Vec<&str> = text.split('\n').collect();
+        parts.pop();
         let w = term::width();
-        // いまの欄のいちばん上の行（書く前に聞く）
-        let (cur_row, height) = term::cursor_row().unwrap_or((0, 0));
-        let top_before = cur_row.saturating_sub(self.up);
-        let mut s = String::from("\x1b[?2026h\x1b[?25l");
-        if self.up > 0 {
-            s += &format!("\x1b[{}A", self.up);
-        }
-        // 消してから描くと一瞬空になってちらつくので、行ごとに上書きし、余りだけ消す
-        s += "\r";
-        let committed = committed.replace("\r\n", "\n");
-        let mut committed_rows = 0;
-        if !committed.is_empty() {
-            let mut parts: Vec<&str> = committed.split('\n').collect();
-            parts.pop();
-            committed_rows = parts.iter().map(|l| term::cols(&strip(l)).max(1).div_ceil(w)).sum::<usize>();
-            for l in parts {
-                s += &ended(l, w);
-                s += "\r\n";
+        for l in parts {
+            self.lines.push(l.to_string());
+            if self.rows_w == w {
+                let r = split_rows(l, w);
+                if self.scroll > 0 {
+                    // さかのぼって読んでいる間は、見ている所を動かさない
+                    self.scroll += r.len();
+                }
+                self.rows.extend(r);
             }
         }
-        let top = top_before + committed_rows;
-        // 書きかけの行（上の文のすぐ下に続ける）
-        let (pending_line, pending_rows) = if self.pending.is_empty() {
-            (String::new(), 0)
-        } else {
-            (ended(&self.pending, w) + "\r\n", term::cols(&strip(&self.pending)).max(1).div_ceil(w))
-        };
-        // 欄の行（入力より上）
-        let mut above: Vec<String> = vec![];
-        let mut above_rows = 0;
-        let mut push = |line: String, rows: usize| {
-            above.push(line);
-            above_rows += rows;
-        };
-        // 許可を待っている間は、回るものを出さない（Claude Code と同じ）
+    }
+
+    /// committed を会話に足してから、画面全体を描きなおす。
+    /// ちらつかないように、1 回の書き出しにまとめ、カーソルを隠し、端末の「まとめて描く」（同期出力）を使う
+    fn render(&mut self, committed: &str) {
+        if !committed.is_empty() {
+            self.commit(committed);
+        }
+        let w = term::width();
+        let h = term::height();
+        if self.rows_w != w {
+            self.rows = self.lines.iter().flat_map(|l| split_rows(l, w)).collect();
+            self.rows_w = w;
+        }
+
+        // 下の欄（上から）
+        let mut bottom: Vec<String> = vec![];
         let busy = (generating() || self.spinner.is_some()) && self.choice.is_none();
         if busy {
             let since = *self.since.get_or_insert_with(Instant::now);
             const FRAMES: [(&str, &str); 6] = [("  ", "  "), (" (", ") "), ("((", "))"), ("( ", " )"), ("  ", "  "), ("  ", "  ")];
             let (l, r) = FRAMES[self.frame % FRAMES.len()];
             let label = self.spinner.clone().unwrap_or_else(|| L("書いています…", "Writing…"));
-            push(String::new(), 1);
-            push(format!("{}🔔{} {}  {}", term::accent(l), term::accent(r), term::sky(&label), term::gray(&format!("{}s · {}", since.elapsed().as_secs(), L("Esc で止める", "esc to interrupt")))), 1);
+            bottom.push(String::new());
+            bottom.push(format!("{}🔔{} {}  {}", term::accent(l), term::accent(r), term::sky(&label), term::gray(&format!("{}s · {}", since.elapsed().as_secs(), L("Esc で止める", "esc to interrupt")))));
         } else {
             self.since = None;
         }
         for q in &self.queued {
-            push(term::gray(&term::fit(&format!("  ↳ {q}  ({})", L("答え終わったら送ります", "queued")), w.saturating_sub(1))), 1);
+            bottom.push(term::gray(&term::fit(&format!("  ↳ {q}  ({})", L("答え終わったら送ります", "queued")), w.saturating_sub(1))));
         }
-        push(String::new(), 1);
-        // 右寄せ：許す範囲
+        // 右寄せ：許す範囲（さかのぼっている間は、左にその知らせ）
         let plain = format!("◉ {}{} · /approval", L("許す範囲: ", "approval: "), self.view.approval);
-        let pad = w.saturating_sub(2 + term::cols(&plain));
-        push(format!("{}{} {}{} {}", " ".repeat(pad), term::sky("◉"), term::gray(&L("許す範囲:", "approval:")), term::white(&format!(" {}", self.view.approval)), term::gray("· /approval")), 1);
-        push(term::rule(), 1);
+        let right = format!("{} {}{} {}", term::sky("◉"), term::gray(&L("許す範囲:", "approval:")), term::white(&format!(" {}", self.view.approval)), term::gray("· /approval"));
+        let left_plain = if self.scroll > 0 { L("↑ さかのぼっています · PgDn・ホイールで戻る · Ctrl+End でいちばん下", "↑ scrolled up · PgDn / wheel to go back · Ctrl+End for latest") } else { String::new() };
+        let left_plain = term::fit(&left_plain, w.saturating_sub(4 + term::cols(&plain)));
+        let pad = w.saturating_sub(2 + term::cols(&plain) + term::cols(&left_plain));
+        bottom.push(String::new());
+        bottom.push(format!("{}{}{} ", term::sky(&left_plain), " ".repeat(pad), right));
+        bottom.push(term::rule());
 
         // 入力（または選ぶ欄）
-        let mut input = String::new();
-        let (rows, crow, ccol);
+        let input_top = bottom.len();
+        let (crow, ccol);
         if let Some(c) = &self.choice {
             for (i, o) in c.options.iter().enumerate() {
                 let line = format!("{}. {o}", i + 1);
                 if i == c.selected {
-                    input += &format!("{}  {}", term::bold(&term::accent("❯")), term::bold(&term::white(&line)));
+                    bottom.push(format!("{}  {}", term::bold(&term::accent("❯")), term::bold(&term::white(&line))));
                 } else {
-                    input += &format!("   {}", term::gray(&line));
-                }
-                input += "\x1b[K";
-                if i + 1 < c.options.len() {
-                    input += "\r\n";
+                    bottom.push(format!("   {}", term::gray(&line)));
                 }
             }
-            (rows, crow, ccol) = (c.options.len(), c.selected, 0);
+            (crow, ccol) = (c.selected, 0);
         } else {
-            input += &term::bold(&term::accent("♪"));
+            let mut input = term::bold(&term::accent("♪"));
             input += "  ";
-            let (r, cr, cc) = layout(&self.buf, self.pos, w);
-            (rows, crow, ccol) = (r, cr, cc);
+            let (rows, cr, cc) = layout(&self.buf, self.pos, w);
+            (crow, ccol) = (cr, cc);
             if self.buf.is_empty() {
                 let hint = match &self.ask {
                     Some(a) => a.prompt.clone(),
@@ -532,19 +555,18 @@ impl Screen {
                     None => L("話しかけてみてね（例：「README を要約して」）", "Say something (e.g. \"summarize the README\")"),
                 };
                 input += &term::rgb(&term::fit(&hint, w.saturating_sub(LEAD + 2)), 94, 107, 132);
-                input += "\x1b[K";
             } else {
                 let shown: String = self.buf.iter().map(|&c| show(c)).collect();
                 input += &term::white(&shown);
-                if rows > 1 && layout(&self.buf, self.buf.len(), w).2 == 0 {
-                    input += "\r\n";
-                }
-                input += "\x1b[K";
             }
+            let mut r = split_rows(&input, w);
+            r.resize(rows.max(1), String::new());
+            bottom.extend(r);
         }
+        bottom.push(term::rule());
 
         // 下：モードと使い方
-        let footer = if self.choice.is_some() {
+        bottom.push(if self.choice.is_some() {
             term::gray(&L("↑↓ で選ぶ · Enter で決める · Esc でいいえ", "↑↓ to choose · Enter to confirm · Esc for no"))
         } else if self.ask.is_some() {
             term::gray(&L("Enter で送る · Esc でやめる", "Enter to send · Esc to cancel"))
@@ -559,35 +581,76 @@ impl Screen {
             };
             let tail = term::fit(&tail, w.saturating_sub(5 + term::cols(&now)));
             format!("{}{}", term::sky(&format!("♪  {now}")), term::gray(&tail))
-        };
+        });
 
-        // 入力欄が端末のいちばん下に来るように、書きかけの行と欄のあいだをあける
-        let total = pending_rows + above_rows + rows + 2;
-        let spacer = height.saturating_sub(top + total);
-        s += &pending_line;
-        s += &"\x1b[K\r\n".repeat(spacer);
-        for line in &above {
+        // 上：会話（さかのぼっていなければ最新の行。足りなければ上から詰める）
+        let avail = h.saturating_sub(bottom.len()).max(1);
+        let pending_rows = if self.pending.is_empty() { vec![] } else { split_rows(&self.pending, w) };
+        let total = self.rows.len() + pending_rows.len();
+        self.scroll = self.scroll.min(total.saturating_sub(avail));
+        let end = total - self.scroll;
+        let begin = end.saturating_sub(avail);
+        let row_at = |i: usize| -> &str { if i < self.rows.len() { &self.rows[i] } else { &pending_rows[i - self.rows.len()] } };
+
+        let mut s = String::from("\x1b[?2026h\x1b[?25l\x1b[H");
+        let mut screen_rows: Vec<&str> = (begin..end).map(row_at).collect();
+        screen_rows.resize(avail, "");
+        let all: Vec<&str> = screen_rows.into_iter().chain(bottom.iter().map(String::as_str)).collect();
+        let shown = all.len().min(h);
+        for (i, line) in all.iter().take(shown).enumerate() {
+            s += "\x1b[0m";
             s += &ended(line, w);
-            s += "\r\n";
+            if i + 1 < shown {
+                s += "\r\n";
+            }
         }
-        s += &input;
-        s += "\r\n";
-        s += &ended(&term::rule(), w);
-        s += "\r\n";
-        s += &footer;
-        // 余り（前の欄の残り）を消す
-        s += "\x1b[K\x1b[J";
-        // カーソルを入力の場所へ戻す（いまは下の行にいる）
-        let to = pending_rows + spacer + above_rows + crow;
-        let from = spacer + total - 1;
-        s += &format!("\x1b[{}A\r", from - to);
-        if ccol > 0 {
-            s += &format!("\x1b[{ccol}C");
-        }
-        s += "\x1b[?25h\x1b[?2026l";
-        self.up = to;
+        // カーソルを入力の場所へ
+        let row = (avail + input_top + crow + 1).min(h);
+        s += &format!("\x1b[{};{}H\x1b[?25h\x1b[?2026l", row, ccol + 1);
         write(&s);
     }
+}
+
+/// 色つきの 1 行を、幅 w の行に分ける（折り返した先にも色を引き継ぐ）
+fn split_rows(line: &str, w: usize) -> Vec<String> {
+    let mut out = vec![];
+    let mut row = String::new();
+    let mut col = 0;
+    let mut sgr = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            let mut seq = String::from(c);
+            for d in chars.by_ref() {
+                seq.push(d);
+                if d.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            if seq.ends_with('m') {
+                if seq == "\x1b[0m" || seq == "\x1b[m" {
+                    sgr.clear();
+                } else {
+                    sgr += &seq;
+                }
+            }
+            row += &seq;
+            continue;
+        }
+        if c == '\r' || c == '\n' {
+            continue;
+        }
+        let cw = term::cols(&c.to_string());
+        if col + cw > w {
+            out.push(std::mem::take(&mut row) + "\x1b[0m");
+            row = sgr.clone();
+            col = 0;
+        }
+        row.push(c);
+        col += cw;
+    }
+    out.push(row);
+    out
 }
 
 /// 入力の頭の「♪  」の幅。♪ は Windows Terminal の字体で幅広に描かれ、すぐ後ろの 1 マスにはみ出すので、2 マスあける
@@ -651,7 +714,18 @@ fn write(s: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{layout, strip};
+    use super::{layout, split_rows, strip};
+
+    #[test]
+    fn splits_rows_and_keeps_color() {
+        assert_eq!(split_rows("abcdef", 4), vec!["abcd\x1b[0m".to_string(), "ef".to_string()]);
+        // 色は次の行にも引き継ぐ
+        let r = split_rows("\x1b[1mabcdef\x1b[0m", 4);
+        assert_eq!(r[1], "\x1b[1mef\x1b[0m");
+        // 全角ははみ出す前に折り返す
+        assert_eq!(split_rows("abcあ", 4).len(), 2);
+        assert_eq!(split_rows("", 4), vec![String::new()]);
+    }
 
     #[test]
     fn wraps_and_places_cursor() {
