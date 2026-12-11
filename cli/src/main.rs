@@ -363,6 +363,7 @@ fn toggle_mode(o: &Options, s: &mut Session) {
 
 /// 送って答えを待つ。止めたら true
 async fn send(s: &mut Session, m: StoredMessage) -> bool {
+    suggest_model(s, &m).await;
     match s.send(m).await {
         Ok(stopped) => stopped,
         Err(e) => {
@@ -370,6 +371,48 @@ async fn send(s: &mut Session, m: StoredMessage) -> bool {
             false
         }
     }
+}
+
+/// 頼みに合うモデルがほかにあれば、送る前に切り替えるか選んでもらう
+async fn suggest_model(s: &mut Session, m: &StoredMessage) {
+    use lisorizon_core::conversation::AttachmentKind;
+    use lisorizon_core::recommend::{self, Installed};
+    if !s.config.cli.suggest_model || s.suggest_off || !screen::active() {
+        return;
+    }
+    let work = s.conversation.mode == ConversationMode::Work;
+    let has_image = m.attachments.iter().any(|a| a.kind == AttachmentKind::Image);
+    let Some(need) = recommend::need(&m.text, work, has_image) else { return };
+    let Ok(st) = s.client.get("/api/v1/status").await else { return };
+    let models: Vec<Installed> = st["models"].as_array().map(|a| a.iter().filter_map(Installed::from_status).collect()).unwrap_or_default();
+    let current = s.conversation.model.clone().unwrap_or_default();
+    let Some((pick, why)) = recommend::suggest(need, work, &current, &models) else { return };
+    if s.declined_models.contains(&pick) {
+        return;
+    }
+    term::out(&format!(
+        "{}  {}\n   {}\n   {}\n",
+        term::sky("◆"),
+        term::bold(&term::white(&L(&format!("この頼みには {pick} のほうがよいと思います"), &format!("{pick} would suit this request better")))),
+        term::gray(&why),
+        term::gray(&L(&format!("いま：{current} · 切り替えますか？"), &format!("now: {current} · switch?"))),
+    ));
+    let options = vec![
+        L(&format!("はい、{pick} に切り替えて送る"), &format!("Yes, switch to {pick} and send")),
+        L(&format!("いいえ、{current} のまま送る"), &format!("No, send with {current}")),
+        L("この会話ではもう聞かない", "Don't ask again in this conversation"),
+    ];
+    match screen::choose(options).await {
+        Some(0) => {
+            s.conversation.model = Some(pick.clone());
+            term::note(&(L("モデル：", "model: ") + &pick));
+        }
+        Some(2) => s.suggest_off = true,
+        _ => {
+            s.declined_models.insert(pick);
+        }
+    }
+    term::out("\n");
 }
 
 /// ドット絵の鈴（上下 2 マスを 1 文字にする）。. = 空き、A = 青、W = 光、L = 薄い青
@@ -475,6 +518,20 @@ async fn slash(text: &str, s: &mut Session) -> R<bool> {
                 });
             }
             _ => term::note(&L("/lang ja（日本語）・/lang en（英語）・/lang auto（Windows に合わせる）", "/lang ja (Japanese) · /lang en (English) · /lang auto (follow Windows)")),
+        },
+        "/suggest" => match arg {
+            "on" | "off" => {
+                let on = arg == "on";
+                s.config.cli.suggest_model = on;
+                s.suggest_off = false;
+                let mut c = config::file::load().unwrap_or_default();
+                c.cli.suggest_model = on;
+                if let Err(e) = config::file::save(&c) {
+                    term::err(&e.to_string());
+                }
+                term::note(&if on { L("頼みに合うモデルをすすめます。", "Will suggest a better-suited model.") } else { L("モデルをすすめるのをやめました。", "Stopped suggesting models.") });
+            }
+            _ => term::note(&L("/suggest on（モデルをすすめる）・/suggest off（すすめない）", "/suggest on · /suggest off")),
         },
         "/tools" => {
             s.conversation.tools = Some(arg != "off");
@@ -893,6 +950,7 @@ fn slash_help() -> String {
 /approval モード   許す範囲（ask・auto-edit・full-auto）
 /tools on|off     道具を使う・使わない
 /lang ja|en|auto  日本語・英語・Windows に合わせる
+/suggest on|off    頼みに合うモデルをすすめる・すすめない
 /attach ファイル    ファイルを添えて聞く
 /review [注目点]   変更を点検してもらう（作業モード）
 /compact          会話を要約して縮める
@@ -910,6 +968,7 @@ fn slash_help() -> String {
 /approval MODE    what runs without asking (ask, auto-edit, full-auto)
 /tools on|off     use tools or not
 /lang ja|en|auto  Japanese, English, or follow Windows
+/suggest on|off    Suggest a better-suited model, or not
 /attach FILE      ask about a file
 /review [FOCUS]   review the changes (work mode)
 /compact          summarize and shorten the conversation

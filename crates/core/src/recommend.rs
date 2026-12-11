@@ -224,3 +224,155 @@ mod tests {
         }
     }
 }
+
+// MARK: 頼みに合うモデル
+
+/// 入っているモデル（アプリの /api/v1/status の models から）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Installed {
+    pub id: String,
+    pub size_gb: f64,
+    /// 会話・作業モードで使える文脈の長さ（字句）
+    pub chat_ctx: u64,
+    pub work_ctx: u64,
+    /// この PC で動かせる
+    pub fits: bool,
+}
+
+impl Installed {
+    /// status の models の 1 つから読む
+    pub fn from_status(m: &serde_json::Value) -> Option<Installed> {
+        Some(Installed {
+            id: m["id"].as_str()?.to_string(),
+            size_gb: m["size_gb"].as_f64().unwrap_or(0.0),
+            chat_ctx: m["context"]["chat"].as_u64().unwrap_or(0),
+            work_ctx: m["context"]["work"].as_u64().unwrap_or(0),
+            fits: m["fits"].as_bool().unwrap_or(true),
+        })
+    }
+
+    /// 画像を読める（Gemma 4 はすべて読める）
+    pub fn vision(&self) -> bool {
+        self.id.to_lowercase().contains("gemma-4")
+    }
+}
+
+/// 頼みが求めるもの
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// 作る・直す・コード（賢さと長い文脈）
+    Build,
+    /// 考える・調べる・長い文を読む（賢さ）
+    Think,
+    /// 画像を読む
+    Vision,
+    /// 短いあいさつや雑談（速さ）
+    Quick,
+}
+
+/// 頼みの文から、求めるものを見る（はっきりしないときは None）
+pub fn need(text: &str, work: bool, has_image: bool) -> Option<Need> {
+    if has_image {
+        return Some(Need::Vision);
+    }
+    let t = text.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    const BUILD: &[&str] = &["作って", "作成", "作る", "プログラム", "コード", "実装", "直して", "修正", "バグ", "ゲーム", "アプリ", "スクリプト", "関数", "python", "javascript", "rust", "html", "build", "create", "implement", "fix", "code", "script", "program", "refactor", "debug"];
+    const THINK: &[&str] = &["計算", "証明", "分析", "比較", "詳しく", "理由", "考えて", "要約", "まとめて", "翻訳", "計画", "設計", "explain", "analy", "compare", "prove", "summar", "translate", "plan", "why"];
+    if has(BUILD) {
+        return Some(Need::Build);
+    }
+    if work {
+        return Some(Need::Build);
+    }
+    if has(THINK) || text.chars().count() > 600 {
+        return Some(Need::Think);
+    }
+    if text.chars().count() <= 30 {
+        return Some(Need::Quick);
+    }
+    None
+}
+
+/// 求めるものに合う、入っているモデル（いまのモデルのほうがよい・同じなら None）。(名前, 理由)
+pub fn suggest(need: Need, work: bool, current: &str, models: &[Installed]) -> Option<(String, String)> {
+    use crate::lang::say;
+    let usable: Vec<&Installed> = models.iter().filter(|m| m.fits && m.size_gb > 0.0).collect();
+    let cur = usable.iter().find(|m| m.id == current).copied();
+    // 道具の説明と指示だけで数千字句を使うので、作業には長い文脈が要る
+    let ctx_ok = |m: &Installed, need_ctx: u64| (if work { m.work_ctx } else { m.chat_ctx }) >= need_ctx;
+    let biggest = |min_ctx: u64| usable.iter().filter(|m| ctx_ok(m, min_ctx)).max_by(|a, b| a.size_gb.total_cmp(&b.size_gb)).copied();
+    let (pick, reason) = match need {
+        Need::Build => (
+            biggest(16 * 1024)?,
+            say("ファイル作りやコードは、より賢いモデルのほうが最後までうまく進みます。", "Bigger models do better at building and coding tasks."),
+        ),
+        Need::Think => (biggest(8 * 1024)?, say("考える頼みは、より賢いモデルのほうが正確です。", "Bigger models are more accurate at reasoning.")),
+        Need::Vision => {
+            if cur.is_some_and(|c| c.vision()) {
+                return None;
+            }
+            (
+                usable.iter().filter(|m| m.vision()).min_by(|a, b| a.size_gb.total_cmp(&b.size_gb)).copied()?,
+                say("このモデルは画像を読めます。", "This model can read images."),
+            )
+        }
+        Need::Quick => (
+            usable.iter().filter(|m| ctx_ok(m, 8 * 1024)).min_by(|a, b| a.size_gb.total_cmp(&b.size_gb)).copied()?,
+            say("短い会話なら、軽いモデルのほうが速く答えます。", "A lighter model answers short chats faster."),
+        ),
+    };
+    if pick.id == current {
+        return None;
+    }
+    // 少しの差ではすすめない（何度も聞かれるとうるさいので）
+    if let Some(c) = cur {
+        match need {
+            Need::Build | Need::Think if pick.size_gb < c.size_gb * 1.3 => return None,
+            Need::Quick if c.size_gb < pick.size_gb * 1.8 => return None,
+            _ => {}
+        }
+    }
+    Some((pick.id.clone(), reason))
+}
+
+#[cfg(test)]
+mod suggest_tests {
+    use super::*;
+
+    fn m(id: &str, size: f64, chat: u64, work: u64) -> Installed {
+        Installed { id: id.into(), size_gb: size, chat_ctx: chat * 1024, work_ctx: work * 1024, fits: true }
+    }
+
+    fn pc() -> Vec<Installed> {
+        // この PC と同じ並び：12B は文脈が 4k しか取れない
+        vec![m("gemma-4-12B", 6.7, 4, 4), m("gemma-4-E2B", 2.6, 32, 127), m("gemma-4-E4B", 4.3, 32, 40)]
+    }
+
+    #[test]
+    fn reads_the_request() {
+        assert_eq!(need("じゃんけんを作って", false, false), Some(Need::Build));
+        assert_eq!(need("こんにちは", false, false), Some(Need::Quick));
+        assert_eq!(need("こんにちは", true, false), Some(Need::Build));
+        assert_eq!(need("この 2 つを比較して、どちらがよいか理由も書いて", false, false), Some(Need::Think));
+        assert_eq!(need("x", false, true), Some(Need::Vision));
+    }
+
+    #[test]
+    fn picks_a_model_that_fits_the_task() {
+        // 作る：12B は文脈が足りないので、E4B
+        assert_eq!(suggest(Need::Build, true, "gemma-4-E2B", &pc()).unwrap().0, "gemma-4-E4B");
+        // もう E4B なら、すすめない
+        assert!(suggest(Need::Build, true, "gemma-4-E4B", &pc()).is_none());
+        // 短い会話：E4B から E2B へは差が小さいのですすめない。12B からは E2B
+        assert!(suggest(Need::Quick, false, "gemma-4-E4B", &pc()).is_none());
+        assert_eq!(suggest(Need::Quick, false, "gemma-4-12B", &pc()).unwrap().0, "gemma-4-E2B");
+        // 文脈が十分あれば、いちばん賢いもの
+        let big = vec![m("gemma-4-12B", 6.7, 32, 32), m("gemma-4-E2B", 2.6, 32, 127)];
+        assert_eq!(suggest(Need::Build, true, "gemma-4-E2B", &big).unwrap().0, "gemma-4-12B");
+        // 大きすぎて動かないものはすすめない
+        let mut no = big.clone();
+        no[0].fits = false;
+        assert!(suggest(Need::Build, true, "gemma-4-E2B", &no).is_none());
+    }
+}

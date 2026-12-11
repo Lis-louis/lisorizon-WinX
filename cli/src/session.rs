@@ -249,6 +249,10 @@ pub struct Session {
     pub conversation: Conversation,
     pub allowed: HashSet<String>,
     pub host: Arc<CLIHost>,
+    /// 「いいえ」と言われた、すすめたモデル（この会話ではもう聞かない）
+    pub declined_models: HashSet<String>,
+    /// 「この会話ではもう聞かない」
+    pub suggest_off: bool,
 }
 
 /// Ctrl-C：生成中なら止める
@@ -267,6 +271,8 @@ impl Session {
             conversation,
             allowed: HashSet::new(),
             host,
+            declined_models: HashSet::new(),
+            suggest_off: false,
         }
     }
 

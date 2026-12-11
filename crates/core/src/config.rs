@@ -256,10 +256,12 @@ pub struct Cli {
     pub show_thinking: bool,
     /// 端末の言葉："auto"（Windows に合わせる）・"ja"・"en"
     pub language: String,
+    /// 頼みに合うモデルがほかにあれば、送る前に切り替えるか聞く
+    pub suggest_model: bool,
 }
 impl Default for Cli {
     fn default() -> Self {
-        Cli { launch_app: true, show_thinking: false, language: "auto".into() }
+        Cli { launch_app: true, show_thinking: false, language: "auto".into(), suggest_model: true }
     }
 }
 
