@@ -142,12 +142,13 @@ pub fn width() -> usize {
     std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()).filter(|w: &usize| *w >= 20).unwrap_or(80)
 }
 
-/// lisorizon の色（#616BED）
+/// lisorizon の青（#4D9FFF）
 pub fn accent(s: &str) -> String {
-    paint(s, "38;2;125;135;255")
+    paint(s, "38;2;77;159;255")
 }
+/// 青みのある灰色（薄い所）
 pub fn gray(s: &str) -> String {
-    paint(s, "38;2;140;140;150")
+    paint(s, "38;2;125;139;166")
 }
 
 /// 表示の幅（全角は 2）
@@ -193,19 +194,9 @@ pub fn boxed(lines: &[(String, String)], color: fn(&str) -> String) -> String {
     s + &color(&format!("╰{}╯", "─".repeat(inner + 2)))
 }
 
-/// 端末いっぱいの細い線（青紫から桜色へ、薄く）
+/// 端末いっぱいの細い線（落ち着いた青）
 pub fn rule() -> String {
-    let n = width().saturating_sub(1);
-    if !color() {
-        return "─".repeat(n);
-    }
-    let mut out = String::new();
-    for i in 0..n {
-        let t = i as f32 / n.max(1) as f32;
-        let mix = |x: f32, y: f32| (x + (y - x) * t) as u8;
-        out += &format!("\x1b[38;2;{};{};{}m─", mix(85.0, 170.0), mix(90.0, 100.0), mix(170.0, 130.0));
-    }
-    out + "\x1b[0m"
+    rgb(&"─".repeat(width().saturating_sub(1)), 47, 93, 158)
 }
 
 /// 考えている間に回す印
@@ -223,17 +214,14 @@ impl Spinner {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let s2 = stop.clone();
         let handle = std::thread::spawn(move || {
-            // 鈴が揺れて、音が広がる
-            const FRAMES: [&str; 8] = ["     ", " ·   ", " ·∘  ", " ·∘○ ", "  ∘○ ", "   ○ ", "     ", "     "];
-            // 波紋は 1 文字ずつ色を変える（青紫・水色・桜色）
-            let ripple = |f: &str| -> String {
-                f.chars().enumerate().map(|(k, c)| match k % 3 { 1 => accent(&c.to_string()), 2 => sky(&c.to_string()), _ => pink(&c.to_string()) }).collect()
-            };
+            // 鈴が鳴って、音が左右に広がる
+            const FRAMES: [(&str, &str); 6] = [("  ", "  "), (" (", ") "), ("((", "))"), ("( ", " )"), ("  ", "  "), ("  ", "  ")];
             let t0 = std::time::Instant::now();
             let mut i = 0;
             while !s2.load(std::sync::atomic::Ordering::SeqCst) {
                 let secs = t0.elapsed().as_secs();
-                let line = format!("\r\x1b[2K🔔{} {} {}", ripple(FRAMES[i % FRAMES.len()]), gold(&label), gray(&format!("({secs}s · {})", crate::L("Ctrl-C で止める", "Ctrl-C to stop"))));
+                let (l, r) = FRAMES[i % FRAMES.len()];
+                let line = format!("\r\x1b[2K{}🔔{} {} {}", accent(l), accent(r), sky(&label), gray(&format!("{secs}s · {}", crate::L("Ctrl-C で止める", "Ctrl-C to stop"))));
                 let mut e = std::io::stderr().lock();
                 let _ = e.write_all(line.as_bytes());
                 let _ = e.flush();
@@ -258,43 +246,30 @@ impl Drop for Spinner {
     }
 }
 
-// MARK: 色（りぞりぞんの鈴の色）
+// MARK: 色（白と青）
 
 pub fn rgb(s: &str, r: u8, g: u8, b: u8) -> String {
     paint(s, &format!("38;2;{r};{g};{b}"))
 }
-/// 鈴の金色
-pub fn gold(s: &str) -> String {
-    rgb(s, 245, 196, 92)
+/// 文字の白
+pub fn white(s: &str) -> String {
+    rgb(s, 240, 245, 255)
 }
-/// 桜色
-pub fn pink(s: &str) -> String {
-    rgb(s, 255, 143, 186)
+/// とても薄い青
+pub fn pale(s: &str) -> String {
+    rgb(s, 185, 218, 255)
 }
-/// 水色
+/// 明るい青
 pub fn sky(s: &str) -> String {
-    rgb(s, 110, 200, 240)
+    rgb(s, 125, 184, 255)
 }
-/// 若葉色
-pub fn leaf(s: &str) -> String {
-    rgb(s, 150, 210, 130)
+/// 氷のような青（コード）
+pub fn ice(s: &str) -> String {
+    rgb(s, 158, 201, 255)
 }
-
-/// 青紫から桜色へ、1 文字ずつ色を変える
-pub fn gradient(s: &str) -> String {
-    if !color() {
-        return s.to_string();
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let n = chars.len().max(2) - 1;
-    let (a, b) = ((125.0, 135.0, 255.0), (255.0, 143.0, 186.0));
-    let mut out = String::new();
-    for (i, c) in chars.iter().enumerate() {
-        let t = i as f32 / n as f32;
-        let mix = |x: f32, y: f32| (x + (y - x) * t) as u8;
-        out += &format!("\x1b[1;38;2;{};{};{}m{c}", mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2));
-    }
-    out + "\x1b[0m"
+/// 帯の背景（濃い紺）をつける
+pub fn band(s: &str) -> String {
+    paint(s, "48;2;20;34;56")
 }
 
 /// 流れてくる返事に色をつける（コード・見出し・箇条書き・太字）
@@ -319,13 +294,13 @@ impl Markdown {
 
     fn style(&self, s: &str) -> String {
         if self.fence {
-            leaf(s)
+            ice(s)
         } else if self.inline {
-            pink(s)
+            pale(s)
         } else if self.heading {
             bold(&accent(s))
         } else if self.bold {
-            bold(&gold(s))
+            bold(&white(s))
         } else {
             s.to_string()
         }
@@ -342,7 +317,7 @@ impl Markdown {
                 self.inline = !self.inline;
                 out += &gray(&t);
             } else {
-                out += &leaf(&t);
+                out += &ice(&t);
             }
             self.ticks = 0;
         }

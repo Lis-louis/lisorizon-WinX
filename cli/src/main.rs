@@ -2,6 +2,7 @@
 //! AI はアプリの API を通して動くので、保護・メモリの上限・順番待ちがそのまま効く
 
 mod connection;
+mod prompt;
 mod session;
 mod term;
 
@@ -116,6 +117,9 @@ impl Options {
 
 fn main() {
     term::setup();
+    if let Some(c) = config::file::load() {
+        lisorizon_core::lang::set(&c.cli.language);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let code = rt.block_on(async {
@@ -252,38 +256,70 @@ async fn chat(o: &Options, mode: ConversationMode, existing: Option<Conversation
     let mut s = Session::new(cfg, client, conv, true, false);
     banner(&s);
     if !o.rest.is_empty() {
-        send(&mut s, StoredMessage::new("user", o.rest.join(" "))).await;
+        let text = o.rest.join(" ");
+        prompt::echo(&text);
+        send(&mut s, StoredMessage::new("user", text)).await;
     }
+    let mut input = Some(prompt::Prompt::default());
+    let mut carry = String::new();
     loop {
-        term::err(&term::rule());
-        term::out(&if s.conversation.mode == ConversationMode::Work { format!("{} {} ", term::gold("work"), term::pink("♪")) } else { format!("{} ", term::pink("♪")) });
-        let Some(line) = tokio::task::spawn_blocking(term::read_line).await.ok().flatten() else {
-            term::out("\n");
-            return Ok(());
+        let view = prompt::View {
+            work: s.conversation.mode == ConversationMode::Work,
+            approval: s.conversation.approval.unwrap_or(s.config.agent.approval).as_str().to_string(),
         };
-        let text = line.trim().to_string();
+        let start = std::mem::take(&mut carry);
+        let mut p = input.take().unwrap_or_default();
+        let (p, got) = tokio::task::spawn_blocking(move || {
+            let got = p.read(&view, start);
+            (p, got)
+        })
+        .await
+        .map_err(|e| CLIError::new(e.to_string()))?;
+        input = Some(p);
+        let text = match got {
+            prompt::Input::Quit => return Ok(()),
+            prompt::Input::Toggle(rest) => {
+                carry = rest;
+                toggle_mode(o, &mut s);
+                continue;
+            }
+            prompt::Input::Line(l) => l.trim().to_string(),
+        };
         if text.is_empty() {
             continue;
         }
+        if let Some(p) = input.as_mut() {
+            p.remember(&text);
+        }
+        prompt::echo(&text);
         if text.starts_with('/') {
             if slash(&text, &mut s).await? {
                 return Ok(());
             }
             continue;
         }
-        // 「\」で終わる行は、次の行に続ける
-        let mut full = text;
-        while full.ends_with('\\') {
-            full.pop();
-            full.push('\n');
-            term::out(&term::dim("… "));
-            match tokio::task::spawn_blocking(term::read_line).await.ok().flatten() {
-                Some(more) => full += &more,
-                None => break,
+        send(&mut s, StoredMessage::new("user", text)).await;
+    }
+}
+
+/// shift+tab：会話モードと作業モードを入れかえる
+fn toggle_mode(o: &Options, s: &mut Session) {
+    let c = &mut s.conversation;
+    if c.mode == ConversationMode::Work {
+        c.mode = ConversationMode::Chat;
+        return;
+    }
+    if c.workspace.is_none() {
+        match workspace(o) {
+            Ok(w) => c.workspace = Some(w),
+            Err(e) => {
+                term::note(&e.message);
+                return;
             }
         }
-        send(&mut s, StoredMessage::new("user", full)).await;
     }
+    c.mode = ConversationMode::Work;
+    term::note(&(L("作業フォルダ：", "work folder: ") + &tilde(c.workspace.as_deref().unwrap_or(""))));
 }
 
 async fn send(s: &mut Session, m: StoredMessage) {
@@ -292,36 +328,57 @@ async fn send(s: &mut Session, m: StoredMessage) {
     }
 }
 
+/// ドット絵の鈴（上下 2 マスを 1 文字にする）。. = 空き、A = 青、W = 光、L = 薄い青
+const BELL: [&str; 8] = [".....AA.....", "...AAAAAA...", "..AAAAAAAA..", "..AAWAAAAA..", "..AAAAAAAA..", ".AAAAAAAAAA.", "AAAAAAAAAAAA", ".....LL....."];
+
+fn bell_lines() -> Vec<String> {
+    let rgb = |c: u8| -> Option<(u8, u8, u8)> {
+        match c {
+            b'A' => Some((77, 159, 255)),
+            b'W' => Some((255, 255, 255)),
+            b'L' => Some((185, 218, 255)),
+            _ => None,
+        }
+    };
+    (0..4)
+        .map(|r| {
+            let (top, bot) = (BELL[r * 2].as_bytes(), BELL[r * 2 + 1].as_bytes());
+            let mut line = String::new();
+            for i in 0..top.len() {
+                let (t, b) = (rgb(top[i]), rgb(bot[i]));
+                if !term::color() {
+                    line.push(match (t, b) { (None, None) => ' ', (Some(_), None) => '▀', (None, Some(_)) => '▄', _ => '█' });
+                    continue;
+                }
+                line += &match (t, b) {
+                    (None, None) => " ".to_string(),
+                    (Some(t), None) => format!("\x1b[38;2;{};{};{}m▀\x1b[0m", t.0, t.1, t.2),
+                    (None, Some(b)) => format!("\x1b[38;2;{};{};{}m▄\x1b[0m", b.0, b.1, b.2),
+                    (Some(t), Some(b)) if t == b => format!("\x1b[38;2;{};{};{}m█\x1b[0m", t.0, t.1, t.2),
+                    (Some(t), Some(b)) => format!("\x1b[38;2;{};{};{};48;2;{};{};{}m▀\x1b[0m", t.0, t.1, t.2, b.0, b.1, b.2),
+                };
+            }
+            line
+        })
+        .collect()
+}
+
 fn banner(s: &Session) {
     let c = &s.conversation;
     let ver = env!("CARGO_PKG_VERSION");
-    let title_plain = format!("🔔 lisorizon  りぞりぞん  v{ver}");
-    let title = format!("🔔 {}  {}  {}", term::gradient("lisorizon"), term::pink("りぞりぞん"), term::gold(&format!("v{ver}")));
-    let mut rows = vec![(title_plain, title), (String::new(), String::new())];
-    let mut row = |k: String, v: String, paint: fn(&str) -> String| {
-        let plain = format!("{k}  {v}");
-        rows.push((plain, format!("{}  {}", term::gray(&k), paint(&v))));
-    };
-    let mode = if c.mode == ConversationMode::Work { L("作業", "work") } else { L("会話", "chat") };
-    row(L("モデル    ", "model   "), c.model.clone().unwrap_or_else(|| "?".into()), term::sky);
-    row(L("モード    ", "mode    "), mode, if c.mode == ConversationMode::Work { term::gold } else { term::leaf });
-    if let (ConversationMode::Work, Some(w)) = (c.mode, &c.workspace) {
-        row(L("フォルダ  ", "folder  "), tilde(w), term::accent);
-    }
-    let approval = c.approval.unwrap_or(s.config.agent.approval).as_str().to_string();
-    // 広く許すほど目立つ色に
-    let paint: fn(&str) -> String = match approval.as_str() { "full-auto" => term::pink, "auto-edit" => term::gold, _ => term::leaf };
-    row(L("許す範囲  ", "approval"), approval, paint);
-    term::err(&term::boxed(&rows, term::accent));
     let sep = term::gray(" · ");
-    let tip = |k: &str, v: String| format!("{} {}", term::sky(k), term::gray(&v));
-    term::err(&format!(
-        "  {}{sep}{}{sep}{}{sep}{}",
-        tip("/help", L("使い方", "commands")),
-        tip("/", L("スキル", "skills")),
-        tip("Ctrl-C", L("止める", "stop")),
-        tip("Ctrl-Z ⏎", L("終わる", "quit"))
-    ));
+    let mode = if c.mode == ConversationMode::Work { L("作業モード", "work mode") } else { L("会話モード", "chat mode") };
+    let folder = c.workspace.clone().or_else(|| std::env::current_dir().ok().map(|d| d.display().to_string())).unwrap_or_default();
+    let info = [
+        String::new(),
+        format!("{} {}  {}", term::bold(&term::white("lisorizon")), term::gray(&format!("v{ver}")), term::pale("りぞりぞん")),
+        format!("{}{sep}{}", term::sky(&c.model.clone().unwrap_or_else(|| "?".into())), term::white(&mode)),
+        term::gray(&tilde(&folder)),
+    ];
+    term::err("");
+    for (b, i) in bell_lines().iter().zip(info.iter()) {
+        term::err(&format!("  {b}   {i}"));
+    }
     term::err("");
 }
 
@@ -355,6 +412,23 @@ async fn slash(text: &str, s: &mut Session) -> R<bool> {
                 term::note(&(L("許す範囲：", "approval: ") + m.as_str()));
             }
             None => term::note("ask | auto-edit | full-auto"),
+        },
+        "/lang" => match arg {
+            "ja" | "en" | "auto" => {
+                lisorizon_core::lang::set(arg);
+                s.config.cli.language = arg.to_string();
+                let mut c = config::file::load().unwrap_or_default();
+                c.cli.language = arg.to_string();
+                if let Err(e) = config::file::save(&c) {
+                    term::err(&e.to_string());
+                }
+                term::note(&match arg {
+                    "ja" => "日本語にしました。".to_string(),
+                    "en" => "Switched to English.".to_string(),
+                    _ => L("Windows の言語に合わせます。", "Following the Windows language."),
+                });
+            }
+            _ => term::note(&L("/lang ja（日本語）・/lang en（英語）・/lang auto（Windows に合わせる）", "/lang ja (Japanese) · /lang en (English) · /lang auto (follow Windows)")),
         },
         "/tools" => {
             s.conversation.tools = Some(arg != "off");
@@ -757,6 +831,7 @@ fn slash_help() -> String {
 /models           モデルの一覧
 /approval モード   許す範囲（ask・auto-edit・full-auto）
 /tools on|off     道具を使う・使わない
+/lang ja|en|auto  日本語・英語・Windows に合わせる
 /attach ファイル    ファイルを添えて聞く
 /review [注目点]   変更を点検してもらう（作業モード）
 /compact          会話を要約して縮める
@@ -773,6 +848,7 @@ fn slash_help() -> String {
 /models           list models
 /approval MODE    what runs without asking (ask, auto-edit, full-auto)
 /tools on|off     use tools or not
+/lang ja|en|auto  Japanese, English, or follow Windows
 /attach FILE      ask about a file
 /review [FOCUS]   review the changes (work mode)
 /compact          summarize and shorten the conversation

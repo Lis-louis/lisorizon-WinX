@@ -1,8 +1,27 @@
 //! 画面の言葉。Windows の表示言語が日本語なら日本語、それ以外は英語。
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
+/// 設定で選んだ言語（0 = Windows に合わせる、1 = 日本語、2 = 英語）
+static CHOSEN: AtomicU8 = AtomicU8::new(0);
+
+/// 言語を選ぶ（"ja"・"en"、それ以外は Windows に合わせる）
+pub fn set(code: &str) {
+    let v = match code.to_lowercase().as_str() {
+        c if c.starts_with("ja") => 1,
+        c if c.starts_with("en") => 2,
+        _ => 0,
+    };
+    CHOSEN.store(v, Ordering::SeqCst);
+}
+
 pub fn is_japanese() -> bool {
+    match CHOSEN.load(Ordering::SeqCst) {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
     static JA: OnceLock<bool> = OnceLock::new();
     *JA.get_or_init(|| {
         if let Ok(l) = std::env::var("LISORIZON_LANG") {

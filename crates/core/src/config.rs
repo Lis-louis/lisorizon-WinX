@@ -254,10 +254,12 @@ pub struct Cli {
     pub launch_app: bool,
     /// 端末で考えた過程を見せる
     pub show_thinking: bool,
+    /// 端末の言葉："auto"（Windows に合わせる）・"ja"・"en"
+    pub language: String,
 }
 impl Default for Cli {
     fn default() -> Self {
-        Cli { launch_app: true, show_thinking: false }
+        Cli { launch_app: true, show_thinking: false, language: "auto".into() }
     }
 }
 
