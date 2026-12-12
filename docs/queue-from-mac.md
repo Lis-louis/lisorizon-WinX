@@ -1,0 +1,32 @@
+# キュー（Mac で書いたもの・Windows で確かめること）
+
+2026-12-12、lisorizon-MLX（Mac 版）と同じキューを入れた（MLX は 83c7aec）。ほかのアプリの頼みは 503 で断らず、順番が来るまで待つ（最大 30 分）。
+
+## 変えたこと
+
+- `crates/core/src/scheduling.rs`：`queue` モジュール（待つか進むかの判断 `step`・`blocked`、ストリームの知らせ `keep_alive`）と試験 `queue_waits_instead_of_refusing`
+- `crates/core/src/error.rs`：`QUEUE_TIMEOUT`（`queue_timeout`）
+- `crates/engine/src/pool.rs`
+  - `load` は、使い中・使ったばかり・空きメモリ不足・保護中のとき、待って見直す
+  - 待つ間は読み込みの順番（`loads`）を手放す。アプリの画面からの読み込みは High で先に通す
+  - ほかのアプリのモデルは `Policy.app_keep_seconds`（「使っていないモデルを降ろす」の時間）だけ使われなくなるまで降ろさない。同じ鍵のアプリが最後に使ったモデルは待たずに入れ替える（`Slot.owner`）
+  - `queued()`・`queue_position()` で待っている頼みを見せる
+- `crates/engine/src/server.rs`
+  - 保護で止まっている間も待つ（`wait_while_paused`）
+  - `stream: true` は、3 秒で借りられなければ先にストリームを始め、10 秒ごとに `: lisorizon queue …` のコメント行を流す。最初の言葉が出るまで流し続ける
+  - `/api/v1/status` に `queue`
+- `app/src/state.rs`：`app_keep_seconds` を設定から渡す。画面からの読み込みは `from_app: false`（待たずにすぐ。Mac 版と同じ）
+- `crates/engine/src/local.rs`：`lease` の引数（owner）
+
+## Mac で確かめたこと
+
+- `cargo test -p lisorizon-core --lib`：77 通過。落ちた 1 件（`tools::files::tests::stays_inside_the_folder`）は Windows のパスを使う試験で、Mac では前から落ちる
+- `engine.rs`・`template.rs`（llama.cpp）を同じ形の空の部品に差し替えた写しで、`cargo check -p lisorizon-engine --tests`：エラー・警告なし
+- `app`（Tauri）と `cli` は Mac では組み立てていない
+
+## Windows で確かめること
+
+1. `cargo build`（app も）と `cargo test`
+2. 2 つのアプリから別のモデルを頼み、あとの頼みが 503 にならずに待ち、前のモデルが「使っていないモデルを降ろす」の時間で降りたあとに答えること
+3. 待っている間、`curl -N` のストリームに `: lisorizon queue reason=model_recently_used …` が 10 秒ごとに届くこと。`/api/v1/status` の `queue` に出ること
+4. 待っている途中で接続を切ると、列から消えること

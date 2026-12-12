@@ -421,6 +421,8 @@ impl App {
             grow_for_work: c.chat.grow_for_work,
             gpu: c.models.gpu,
             gpu_gb: self.gpus.lock().as_ref().and_then(|g| g.first().map(|g| g.memory_gb)),
+            // キューで待つほかのアプリの頼みは、ほかのアプリのモデルが「使っていないモデルを降ろす」時間で自然に降りるまで待つ
+            app_keep_seconds: (c.models.unload_after_minutes.max(1) * 60) as f64,
         };
         self.pool.set_policy(policy);
     }
@@ -735,7 +737,8 @@ impl App {
         self.emit_state();
         let models = self.ui.lock().models.clone();
         self.pool.set_catalog(models);
-        let r = self.pool.load(&m.name, true).await;
+        // アプリの画面からの読み込みは、キューで待たずにすぐ（Mac 版と同じ）
+        let r = self.pool.load(&m.name, false, None).await;
         {
             let mut ui = self.ui.lock();
             ui.loading_name = None;

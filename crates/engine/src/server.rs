@@ -7,17 +7,19 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use lisorizon_core::access::{self, APIKey};
 use lisorizon_core::context::TaskKind;
 use lisorizon_core::error::APIError;
 use lisorizon_core::governor::Pacer;
 use lisorizon_core::openai::{self, out, ChatRequest, FunctionCall};
-use lisorizon_core::scheduling::Admission;
+use lisorizon_core::scheduling::queue::{self, Reason};
+use lisorizon_core::scheduling::{Admission, AdmissionTicket};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::oneshot;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
 
 /// API が使う、アプリの今の様子と設定
 #[derive(Clone)]
@@ -145,9 +147,6 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
         }
         ("POST", "/v1/chat/completions") => {
             let mut chat = ChatRequest::from_json(&body)?;
-            if let Some((why, retry)) = (s.ctx.paused)() {
-                return Err(APIError::new(503, why).with_code(APIError::PROTECTION_PAUSED).retry(retry));
-            }
             if let Some(m) = &chat.model {
                 if !caller.may_use(m) {
                     return Err(APIError::new(403, format!("this API key cannot use the model '{m}'")));
@@ -157,41 +156,44 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
                 chat.max_tokens = Some(chat.max_tokens.unwrap_or(cap).min(cap));
             }
             let ticket = s.admission.enter(&caller.owner())?;
-            let lease = pool.lease(chat.model.as_deref(), caller.auto_load.unwrap_or(auto_load), true).await?;
-            // 名前を書かずに頼んだときも、使ってよいモデルか確かめる
-            if !caller.may_use(&lease.engine.name) {
-                return Err(APIError::new(403, format!("this API key cannot use the model '{}'", lease.engine.name)));
-            }
-            chat.context_limit = Some(pool.context_limit(&lease.engine.name, chat.task));
-            if chat.has_images() && !lease.engine.vision {
-                return Err(APIError::new(400, format!("the model '{}' cannot read images", lease.engine.name)));
-            }
-            let id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
-            let created = chrono::Utc::now().timestamp();
-            let model = lease.engine.name.clone();
-            let pacer = (s.ctx.pacer)();
-            let stream = chat.stream;
-            let include_usage = chat.include_usage;
-            let mut events = lease.engine.generate(chat, pacer, caller.priority, &caller.owner());
-            if !stream {
+            // キュー：保護で止まっている間・モデルの順番待ちの間も、断らずに待つ
+            let mut waiting = {
+                let (s, pool, model) = (s.clone(), pool.clone(), chat.model.clone());
+                let auto = caller.auto_load.unwrap_or(auto_load);
+                let owner = caller.name.as_ref().map(|_| caller.owner());
+                async move {
+                    wait_while_paused(&s).await?;
+                    pool.lease(model.as_deref(), auto, true, owner.as_deref()).await
+                }
+                .boxed()
+            };
+            if !chat.stream {
+                let lease = waiting.await?;
+                let mut p = prepare(s, &caller, chat, lease)?;
                 let (mut text, mut reasoning, mut calls) = (String::new(), String::new(), Vec::<FunctionCall>::new());
-                while let Some(e) = events.recv().await {
+                while let Some(e) = p.events.recv().await {
                     match e? {
                         GenerationEvent::Text(t) => text += &t,
                         GenerationEvent::Reasoning(t) => reasoning += &t,
                         GenerationEvent::ToolCalls(c) => calls.extend(c),
                         GenerationEvent::Finished { reason, usage, .. } => {
                             drop(ticket);
-                            drop(lease);
-                            return Ok(json_response(out::completion(&id, &model, created, &text, &reasoning, &reason, usage, &calls)));
+                            drop(p.lease);
+                            return Ok(json_response(out::completion(&p.id, &p.model, p.created, &text, &reasoning, &reason, usage, &calls)));
                         }
                     }
                 }
                 return Err(APIError::new(500, "generation failed"));
             }
-            // 少しずつ返す。相手が切ると、この流れが落とされて生成も止まる
-            let first = out::chunk(&id, &model, created, json!({"role": "assistant", "content": ""}), None);
-            let body = async_stream(first, events, id, model, created, include_usage, (ticket, lease));
+            // 3 秒で借りられれば、断るものはふつうの返事（HTTP の失敗）で断る。それより待つなら、先にストリームを始めて知らせを流す
+            let ready = match tokio::time::timeout(Duration::from_secs(3), &mut waiting).await {
+                Ok(lease) => Some(prepare(s, &caller, chat.clone(), lease?)?),
+                Err(_) => None,
+            };
+            let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+            let (s, caller) = (s.clone(), caller.clone());
+            tokio::spawn(queued_stream(s, caller, chat, ticket, waiting, ready, tx));
+            let body = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (b, rx)) });
             let mut r = Response::new(Body::from_stream(body));
             let h = r.headers_mut();
             h.insert("content-type", HeaderValue::from_static("text/event-stream"));
@@ -207,10 +209,8 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
             if !caller.may_use(&name) {
                 return Err(APIError::new(403, format!("this API key cannot use the model '{name}'")));
             }
-            if let Some((why, retry)) = (s.ctx.paused)() {
-                return Err(APIError::new(503, why).with_code(APIError::PROTECTION_PAUSED).retry(retry));
-            }
-            pool.load(&name, true).await?;
+            wait_while_paused(s).await?;
+            pool.load(&name, true, caller.name.as_ref().map(|_| caller.owner()).as_deref()).await?;
             Ok(json_response(status(s).await))
         }
         ("POST", "/api/v1/models/pull") => {
@@ -241,6 +241,129 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
             Ok(json_response((s.ctx.reclaim)(need).await))
         }
         _ => Err(APIError::new(404, "not found")),
+    }
+}
+
+/// 返事を作り始めたもの
+struct Prepared {
+    id: String,
+    model: String,
+    created: i64,
+    include_usage: bool,
+    events: crate::engine::GenerationStream,
+    lease: crate::pool::Lease,
+}
+
+/// 借りたモデルで生成を始める。名前を書かずに頼んだときも、使ってよいモデルか確かめる
+fn prepare(s: &Arc<Shared>, caller: &access::Caller, mut chat: ChatRequest, lease: crate::pool::Lease) -> Result<Prepared, APIError> {
+    if !caller.may_use(&lease.engine.name) {
+        return Err(APIError::new(403, format!("this API key cannot use the model '{}'", lease.engine.name)));
+    }
+    chat.context_limit = Some(s.ctx.pool.context_limit(&lease.engine.name, chat.task));
+    if chat.has_images() && !lease.engine.vision {
+        return Err(APIError::new(400, format!("the model '{}' cannot read images", lease.engine.name)));
+    }
+    let include_usage = chat.include_usage;
+    let events = lease.engine.generate(chat, (s.ctx.pacer)(), caller.priority, &caller.owner());
+    Ok(Prepared {
+        id: format!("chatcmpl-{}", uuid::Uuid::new_v4()),
+        model: lease.engine.name.clone(),
+        created: chrono::Utc::now().timestamp(),
+        include_usage,
+        events,
+        lease,
+    })
+}
+
+/// PC の保護で止まっている間は、断らずに待つ（キュー）。待ちすぎたら断る
+async fn wait_while_paused(s: &Arc<Shared>) -> Result<(), APIError> {
+    let started = Instant::now();
+    while let Some((why, retry)) = (s.ctx.paused)() {
+        if started.elapsed().as_secs_f64() > queue::MAX_WAIT {
+            return Err(APIError::new(503, why).with_code(APIError::PROTECTION_PAUSED).retry(retry));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    Ok(())
+}
+
+/// 順番待ちの知らせ（位置と理由）
+fn queue_note(s: &Arc<Shared>, model: Option<&str>, started: Instant) -> Bytes {
+    let (position, reason) = if (s.ctx.paused)().is_some() {
+        (1, Reason::Protection)
+    } else {
+        s.ctx.pool.queue_position(model).unwrap_or((s.ctx.pool.gate.waiting_count() + 1, Reason::ModelInUse))
+    };
+    Bytes::from(queue::keep_alive(reason, position, started.elapsed().as_secs_f64()))
+}
+
+/// ストリームの頼み：順番を待つ間と、最初の言葉が出るまでの間、10 秒ごとに知らせ（SSE のコメント行）を流して接続を保つ。
+/// 相手が切ったら（送れなくなったら）待つのも生成もやめる
+async fn queued_stream(
+    s: Arc<Shared>,
+    caller: access::Caller,
+    chat: ChatRequest,
+    ticket: AdmissionTicket,
+    mut waiting: futures::future::BoxFuture<'static, Result<crate::pool::Lease, APIError>>,
+    ready: Option<Prepared>,
+    tx: mpsc::Sender<Result<Bytes, std::io::Error>>,
+) {
+    let _ticket = ticket;
+    let started = Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    tick.tick().await;
+    let model = chat.model.clone();
+    let prepared = match ready {
+        Some(p) => Ok(p),
+        None => {
+            if tx.send(Ok(queue_note(&s, model.as_deref(), started))).await.is_err() {
+                return;
+            }
+            let lease = loop {
+                tokio::select! {
+                    r = &mut waiting => break r,
+                    _ = tick.tick() => {
+                        if tx.send(Ok(queue_note(&s, model.as_deref(), started))).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+            lease.and_then(|l| prepare(&s, &caller, chat, l))
+        }
+    };
+    let p = match prepared {
+        Ok(p) => p,
+        // 送り始めたあとの失敗は、OpenAI と同じく error の出来事として伝える
+        Err(e) => {
+            let _ = tx.send(Ok(Bytes::from(out::event(&e.json())))).await;
+            let _ = tx.send(Ok(Bytes::from(out::DONE))).await;
+            return;
+        }
+    };
+    let first = out::chunk(&p.id, &p.model, p.created, json!({"role": "assistant", "content": ""}), None);
+    let mut body = Box::pin(async_stream(first, p.events, p.id, p.model, p.created, p.include_usage, p.lease));
+    // 1 つ目（role）はすぐ。2 つ目（最初の言葉）は生成の順番を待つことがあるので、それまで知らせを流す
+    let mut sent = 0;
+    loop {
+        let next = if sent < 2 {
+            tokio::select! {
+                b = body.next() => b,
+                _ = tick.tick() => {
+                    if tx.send(Ok(queue_note(&s, None, started))).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            body.next().await
+        };
+        let Some(b) = next else { return };
+        sent += 1;
+        if tx.send(b).await.is_err() {
+            return;
+        }
     }
 }
 
@@ -331,6 +454,7 @@ async fn status(s: &Arc<Shared>) -> Value {
         "models": models,
         "recent": pool.recent(),
         "waiting": pool.gate.waiting_count(),
+        "queue": pool.queued().into_iter().map(|(model, reason, waited)| json!({"model": model, "reason": reason.as_str(), "waited_s": waited as u64})).collect::<Vec<_>>(),
         "requests": s.admission.running(),
         "download": (s.ctx.download)(),
     })

@@ -241,15 +241,18 @@ curl.exe http://127.0.0.1:8081/v1/chat/completions -H "Authorization: Bearer lsk
 
 ### For app developers
 
-Many apps can share lisorizon-winX. To protect the PC, the API may refuse a request instead of making it wait. Be ready for these replies.
+Several apps can share lisorizon-winX. Requests wait in a queue and are answered when their turn comes instead of being turned away (for up to 30 minutes).
+
+- While the AI is paused to protect the PC, free memory is short, or another request is using the model, the request waits until things settle.
+- A model another app loaded is not unloaded until it has gone unused for the “Unload unused models after” time, so models don't keep reloading. A model last used by the same API key is swapped right away.
+- For `stream: true` requests, a comment line `: lisorizon queue reason=… position=… waited=…` arrives every 10 seconds while waiting (OpenAI clients skip it). Use a long client timeout (30 minutes or more).
+- `queue` in `GET /api/v1/status` lists waiting requests: model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited.
 
 | Status | `error.code` | Meaning |
 |---|---|---|
-| 503 | `protection_paused` | Paused to protect the PC (heat, page-file writing, memory, battery) |
-| 503 | `memory_low` | Not enough free memory to load the model |
-| 503 | `model_cooldown` | A model was just unloaded for protection; apps can't reload it for 5 minutes |
-| 503 | `model_in_use` | Loading would unload a model used within the last 2 minutes |
+| 503 | `queue_timeout` | The turn did not come within 30 minutes |
 | 429 | `too_many_requests` | This app already has 4 requests (16 in all) running or waiting |
+| 503 | `protection_paused`, `memory_low`, `model_cooldown`, `model_in_use` | Returned by 0.1.14 and earlier (newer versions wait instead) |
 
 - These replies carry a `Retry-After` header and `error.retry_after` (seconds). Wait at least that long before retrying; don't retry in a tight loop
 - Requests with the same priority take turns between apps

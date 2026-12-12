@@ -36,7 +36,7 @@ impl ModelClient for LocalModelClient {
         tokio::spawn(async move {
             let run = async {
                 let mut request = ChatRequest::from_value(&body.json(false))?;
-                let lease = pool.lease(body.model.as_deref(), true, false).await?;
+                let lease = pool.lease(body.model.as_deref(), true, false, None).await?;
                 request.context_limit = Some(pool.context_limit(&lease.engine.name, body.task));
                 let name = lease.engine.name.clone();
                 let mut events = lease.engine.generate(request, pacer, priority, "app");

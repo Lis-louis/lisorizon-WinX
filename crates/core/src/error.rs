@@ -22,6 +22,8 @@ impl APIError {
     pub const MODEL_COOLDOWN: &'static str = "model_cooldown";
     /// 使ったばかりのモデルなので、まだ入れ替えられない
     pub const MODEL_IN_USE: &'static str = "model_in_use";
+    /// キューで待ちすぎた
+    pub const QUEUE_TIMEOUT: &'static str = "queue_timeout";
     /// 待っている頼みが多すぎる
     pub const TOO_MANY_REQUESTS: &'static str = "too_many_requests";
 

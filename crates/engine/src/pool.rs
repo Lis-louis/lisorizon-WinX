@@ -5,7 +5,8 @@ use crate::models::ModelInfo;
 use lisorizon_core::context::{self, ContextMode, ModelShape, TaskKind};
 use lisorizon_core::error::APIError;
 use lisorizon_core::governor::uptime;
-use lisorizon_core::scheduling::{self as sched, PoolEntry, PoolPlan, Priority, PriorityGate};
+use lisorizon_core::scheduling::queue::{self, Reason, Step};
+use lisorizon_core::scheduling::{self as sched, PoolEntry, Priority, PriorityGate};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +48,8 @@ pub struct Policy {
     pub gpu: bool,
     /// GPU が使えるメモリ（GB。内蔵の GPU なら分けて使える分）。分からなければ None
     pub gpu_gb: Option<f64>,
+    /// ほかのアプリの頼みでは、これより最近使ったモデルを降ろさない（秒）。「使っていないモデルを降ろす」時間にそろえる
+    pub app_keep_seconds: f64,
 }
 
 impl Default for Policy {
@@ -64,6 +67,7 @@ impl Default for Policy {
             grow_for_work: true,
             gpu: true,
             gpu_gb: None,
+            app_keep_seconds: KEEP_RECENT_SECONDS,
         }
     }
 }
@@ -74,6 +78,8 @@ struct Slot {
     leases: std::collections::HashSet<u64>,
     last_used: f64,
     used_at: f64,
+    /// 最後に使ったアプリ（鍵のある API の頼みの owner。それ以外は None）
+    owner: Option<String>,
     /// 読み込みをやめさせる印
     cancel: Arc<AtomicBool>,
 }
@@ -91,6 +97,37 @@ struct State {
     clock: f64,
     next_ticket: u64,
     cooldown_until: f64,
+    /// 読み込みの順番を待っている頼み（先に来た順）
+    queue: Vec<QueuedLoad>,
+}
+
+/// 読み込みの順番を待っている頼み（status で見せる）
+#[derive(Clone, Debug)]
+pub struct QueuedLoad {
+    id: u64,
+    pub model: String,
+    pub reason: Reason,
+    since: f64,
+}
+
+/// 列から外す（待つのをやめた・終わったとき）
+struct QueueEntry<'a> {
+    pool: &'a ModelPool,
+    id: u64,
+}
+
+impl QueueEntry<'_> {
+    fn note(&self, r: Reason) {
+        if let Some(q) = self.pool.state.lock().queue.iter_mut().find(|q| q.id == self.id) {
+            q.reason = r;
+        }
+    }
+}
+
+impl Drop for QueueEntry<'_> {
+    fn drop(&mut self) {
+        self.pool.state.lock().queue.retain(|q| q.id != self.id);
+    }
 }
 
 /// 使っている間は降ろされない、モデルの借り物。落とすと返す
@@ -215,7 +252,8 @@ impl ModelPool {
     /// - name が None なら、最後に使った読み込み済みのモデル
     /// - auto_load なら、読み込まれていないモデルを読み込む（要れば使っていないモデルを降ろす）
     /// - from_app（ほかのアプリの頼み）なら、保護で降ろした直後は読み込まず、最近使ったモデルを入れ替えない
-    pub async fn lease(self: &Arc<Self>, name: Option<&str>, auto_load: bool, from_app: bool) -> Result<Lease, APIError> {
+    /// - owner（鍵のあるアプリ）が最後に使ったモデルは、そのアプリの頼みなら待たずに入れ替えてよい
+    pub async fn lease(self: &Arc<Self>, name: Option<&str>, auto_load: bool, from_app: bool, owner: Option<&str>) -> Result<Lease, APIError> {
         let started = uptime();
         loop {
             let want = match name {
@@ -235,6 +273,7 @@ impl ModelPool {
                             sl.leases.insert(ticket);
                             sl.last_used = clock;
                             sl.used_at = uptime();
+                            sl.owner = owner.map(str::to_string);
                             Ok(Some((e, ticket)))
                         }
                         None => Ok(None), // ほかの頼みが読み込んでいる
@@ -249,13 +288,25 @@ impl ModelPool {
                     if !auto_load {
                         return Err(APIError::new(404, format!("model '{want}' is not loaded")));
                     }
-                    self.load(&want, from_app).await?;
+                    self.load(&want, from_app, owner).await?;
                 }
             }
-            if uptime() - started > MAX_WAIT {
-                return Err(APIError::new(503, "timed out waiting for the model"));
+            if uptime() - started > if from_app { queue::MAX_WAIT } else { MAX_WAIT } {
+                return Err(APIError::new(503, "timed out waiting for the model").with_code(APIError::QUEUE_TIMEOUT).retry(60));
             }
         }
+    }
+
+    /// 待っている頼み：(モデル, 理由, 待った秒数)。先に来た順
+    pub fn queued(&self) -> Vec<(String, Reason, f64)> {
+        let now = uptime();
+        self.state.lock().queue.iter().map(|q| (q.model.clone(), q.reason, now - q.since)).collect()
+    }
+
+    /// このモデルを待っている頼みの、列の中の位置（1 から）と理由。並んでいなければ None
+    pub fn queue_position(&self, model: Option<&str>) -> Option<(usize, Reason)> {
+        let s = self.state.lock();
+        s.queue.iter().position(|q| model.map(|m| q.model == m).unwrap_or(true)).map(|i| (i + 1, s.queue[i].reason))
     }
 
     fn release(&self, ticket: u64) {
@@ -270,46 +321,80 @@ impl ModelPool {
         }
     }
 
-    /// 読み込む（もう読み込んであれば何もしない）。メモリが足りなければ、使っていないモデルを降ろし、使い中なら空くのを待つ
-    pub async fn load(self: &Arc<Self>, name: &str, from_app: bool) -> Result<(), APIError> {
+    /// 読み込む（もう読み込んであれば何もしない）。メモリが足りなければ、使っていないモデルを降ろし、使い中なら空くのを待つ。
+    /// ほかのアプリの頼み（from_app）はキューに並び、断らずに順番が来るまで待つ：ほかのアプリが読み込んだモデルは、
+    /// 使われずに「使っていないモデルを降ろす」時間（policy.app_keep_seconds）がたつまで降ろさない。保護・空きメモリで止まっているときも待つ
+    pub async fn load(self: &Arc<Self>, name: &str, from_app: bool, owner: Option<&str>) -> Result<(), APIError> {
         let info = self.state.lock().catalog.iter().find(|m| m.name == name).cloned().ok_or_else(|| APIError::new(404, format!("model '{name}' was not found")))?;
-        {
-            let s = self.state.lock();
-            if from_app && !s.slots.contains_key(name) && uptime() < s.cooldown_until {
-                let wait = (s.cooldown_until - uptime()).ceil() as u64;
-                return Err(APIError::new(503, "models were just unloaded to protect this PC; try again later").with_code(APIError::MODEL_COOLDOWN).retry(wait));
-            }
-        }
-        // 読み込みは 1 つずつ（同時に読むとメモリが一度に増える）
-        let _turn = self.loads.enter(Priority::Normal, "").await;
         let started = uptime();
+        let entry = {
+            let mut s = self.state.lock();
+            s.next_ticket += 1;
+            let id = s.next_ticket;
+            s.queue.push(QueuedLoad { id, model: name.to_string(), reason: Reason::Queued, since: started });
+            QueueEntry { pool: &**self, id }
+        };
+        // 読み込みは 1 つずつ（同時に読むとメモリが一度に増える）。待つ間は順番を手放し、アプリの画面からの読み込みを止めない
+        let mut turn: Option<sched::GatePermit> = None;
+        let mut reclaimed = false;
         loop {
             if self.state.lock().slots.contains_key(name) {
                 return Ok(());
+            }
+            // 保護のために降ろした直後は、ほかのアプリの頼みで読み込み直さない（待つ。待ちすぎなら断る）
+            let cooldown = from_app && uptime() < self.state.lock().cooldown_until;
+            if cooldown {
+                match queue::blocked(Reason::Protection, APIError::new(503, "models were just unloaded to protect this PC"), true, uptime() - started) {
+                    Step::Wait(r, secs) => {
+                        entry.note(r);
+                        turn = None;
+                        tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                        continue;
+                    }
+                    Step::Fail(e) => return Err(e),
+                    _ => {}
+                }
+            }
+            if turn.is_none() {
+                // 札は持っている間だけ順番を押さえる（手放すと次の読み込みが通る）
+                let permit = self.loads.enter(if from_app { Priority::Normal } else { Priority::High }, "").await;
+                turn.replace(permit);
+                if self.state.lock().slots.contains_key(name) {
+                    return Ok(());
+                }
             }
             let p = self.policy();
             let entries: Vec<PoolEntry> = {
                 let s = self.state.lock();
                 let now = uptime();
-                // 読み込んだモデルは、会話の記憶の分も入れて数える
-                s.slots.values().map(|sl| PoolEntry { name: sl.info.name.clone(), gb: sl.info.gb + kv_gb(sl) / sched::OVERHEAD, busy: sl.busy(), last_used: sl.last_used, idle_seconds: now - sl.used_at }).collect()
+                // 読み込んだモデルは、会話の記憶の分も入れて数える。同じアプリが最後に使ったモデルは、待たずに入れ替えてよい
+                s.slots
+                    .values()
+                    .map(|sl| PoolEntry {
+                        name: sl.info.name.clone(),
+                        gb: sl.info.gb + kv_gb(sl) / sched::OVERHEAD,
+                        busy: sl.busy(),
+                        last_used: sl.last_used,
+                        idle_seconds: if owner.is_some() && sl.owner.as_deref() == owner { f64::INFINITY } else { now - sl.used_at },
+                    })
+                    .collect()
             };
             // GPU で動かすときは、GPU のメモリにも収める（おかしな小さい数が返ったときは使わない）
             let budget = match p.gpu_gb.filter(|g| p.gpu && *g >= 3.0) {
                 Some(g) => p.budget_gb.min(g),
                 None => p.budget_gb,
             };
-            match sched::plan(name, info.gb, &entries, budget, p.large_gb, if from_app { KEEP_RECENT_SECONDS } else { 0.0 }) {
-                PoolPlan::Ready => return Ok(()),
-                PoolPlan::TooLarge => return Err(APIError::new(400, format!("the model '{name}' is too large for the memory limit"))),
-                PoolPlan::TooSoon(wait) => return Err(APIError::new(503, "another model is in use; try again later").with_code(APIError::MODEL_IN_USE).retry(wait.ceil() as u64)),
-                PoolPlan::Wait => {
-                    if uptime() - started > MAX_WAIT {
-                        return Err(APIError::new(503, "timed out waiting for memory"));
-                    }
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+            let plan = sched::plan(name, info.gb, &entries, budget, p.large_gb, if from_app { p.app_keep_seconds } else { 0.0 });
+            match queue::step(plan, from_app, uptime() - started) {
+                Step::Ready => return Ok(()),
+                Step::Fail(e) if e.status == 400 => return Err(APIError::new(400, format!("the model '{name}' is too large for the memory limit"))),
+                Step::Fail(e) => return Err(e),
+                Step::Wait(r, secs) => {
+                    entry.note(r);
+                    turn = None;
+                    tokio::time::sleep(Duration::from_secs_f64(secs)).await;
                 }
-                PoolPlan::Load(evict) => {
+                Step::Load(evict) => {
                     // 降ろした分は、すぐには空きの数に出ないことがあるので足しておく
                     let freed: f64 = {
                         let s = self.state.lock();
@@ -319,28 +404,51 @@ impl ModelPool {
                         self.unload(e).await;
                     }
                     if let Some(why) = (p.blocker)() {
-                        return Err(APIError::new(503, why).with_code(APIError::MEMORY_LOW).retry(60));
+                        match queue::blocked(Reason::Protection, APIError::new(503, why).with_code(APIError::MEMORY_LOW).retry(60), from_app, uptime() - started) {
+                            Step::Wait(r, secs) => {
+                                entry.note(r);
+                                turn = None;
+                                tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                                continue;
+                            }
+                            Step::Fail(e) => return Err(e),
+                            _ => {}
+                        }
                     }
                     let need = sched::cost(info.gb) + sched::RESERVE_GB;
                     if let Some(mut free) = (p.available)() {
                         if need > free + freed {
-                            // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む
-                            if (p.reclaim)(need - free - freed).await > 0.0 {
-                                if let Some(after) = (p.available)() {
-                                    free = after;
+                            // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む（1 つの頼みにつき 1 回だけ）
+                            if !reclaimed {
+                                reclaimed = true;
+                                if (p.reclaim)(need - free - freed).await > 0.0 {
+                                    if let Some(after) = (p.available)() {
+                                        free = after;
+                                    }
                                 }
                             }
                             if need > free + freed {
-                                return Err(APIError::new(503, (p.low_memory)(need, free + freed)).with_code(APIError::MEMORY_LOW).retry(60));
+                                let low = APIError::new(503, (p.low_memory)(need, free + freed)).with_code(APIError::MEMORY_LOW).retry(60);
+                                match queue::blocked(Reason::Memory, low, from_app, uptime() - started) {
+                                    Step::Wait(r, secs) => {
+                                        entry.note(r);
+                                        turn = None;
+                                        tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                                        continue;
+                                    }
+                                    Step::Fail(e) => return Err(e),
+                                    _ => {}
+                                }
                             }
                         }
                     }
+                    entry.note(Reason::Queued);
                     let cancel = Arc::new(AtomicBool::new(false));
                     {
                         let mut s = self.state.lock();
                         s.clock += 1.0;
                         let clock = s.clock;
-                        s.slots.insert(name.to_string(), Slot { info: info.clone(), engine: None, leases: Default::default(), last_used: clock, used_at: uptime(), cancel: cancel.clone() });
+                        s.slots.insert(name.to_string(), Slot { info: info.clone(), engine: None, leases: Default::default(), last_used: clock, used_at: uptime(), owner: owner.map(str::to_string), cancel: cancel.clone() });
                     }
                     // 記憶の大きさ：作業のときの上限と、出力の分
                     let limit = self.context_limit(name, TaskKind::Work);
