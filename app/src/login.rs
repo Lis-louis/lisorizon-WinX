@@ -17,6 +17,9 @@ pub fn is_on() -> bool {
 
 /// 次のログインから効く（いま動いているアプリは止めない）
 pub fn set(on: bool) {
+    if lisorizon_core::config::paths::is_custom_home() {
+        return; // 試験用に動かしているときは、Windows の設定に触らない
+    }
     let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_READ | KEY_WRITE) else { return };
     if on {
         if let Some(c) = command() {

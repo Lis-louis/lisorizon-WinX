@@ -23,15 +23,19 @@ pub struct ProcInfo {
 #[cfg(windows)]
 mod imp {
     use super::ProcInfo;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
-    use windows::core::{BOOL, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
+    use windows::core::{Interface, BOOL, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, WPARAM};
+    use windows::Win32::Media::Audio::{
+        eAll, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
     use windows::Win32::Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
+        GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -188,6 +192,63 @@ mod imp {
         data.1
     }
 
+    /// 音を出している・録っているプログラム（音楽・動画・通話・録音）。読めなければ空
+    pub fn audio_pids() -> HashSet<u32> {
+        unsafe fn read() -> windows::core::Result<HashSet<u32>> {
+            let mut found = HashSet::new();
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let devices = all.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE)?;
+            for i in 0..devices.GetCount()? {
+                // 1 つの機器が読めなくても、ほかの機器は見る
+                let Ok(manager) = devices.Item(i).and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)) else { continue };
+                let Ok(sessions) = manager.GetSessionEnumerator() else { continue };
+                for n in 0..sessions.GetCount().unwrap_or(0) {
+                    let Ok(s) = sessions.GetSession(n).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                    if s.GetState() == Ok(AudioSessionStateActive) {
+                        if let Ok(pid) = s.GetProcessId() {
+                            found.insert(pid);
+                        }
+                    }
+                }
+            }
+            found.remove(&0); // Windows の通知音
+            Ok(found)
+        }
+        // COM の決まりが呼ぶ側のスレッドと混ざらないよう、別のスレッドで読む
+        std::thread::spawn(|| unsafe {
+            if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                return HashSet::new();
+            }
+            let found = read().unwrap_or_default();
+            CoUninitialize();
+            found
+        })
+        .join()
+        .unwrap_or_default()
+    }
+
+    /// 使った CPU の時間（秒）
+    fn cpu_seconds(pid: u32) -> Option<f64> {
+        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let (mut made, mut ended, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe { GetProcessTimes(h.0, &mut made, &mut ended, &mut kernel, &mut user).ok()? };
+        let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64;
+        Some((ticks(kernel) + ticks(user)) / 1e7)
+    }
+
+    /// 裏で働いているもの：音を出している・録っているもの ＋ 1 秒のあいだに CPU を 1 つの 20% 以上使ったもの。1 秒かかる
+    pub fn working_pids() -> HashSet<u32> {
+        let times = || -> HashMap<u32, f64> { list().into_iter().filter(|p| p.owned_by_user).filter_map(|p| Some((p.pid, cpu_seconds(p.pid)?))).collect() };
+        let before = times();
+        let start = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let after = times();
+        let took = start.elapsed().as_secs_f64().max(0.5);
+        let mut found = audio_pids();
+        found.extend(after.iter().filter(|(pid, t)| before.get(pid).is_some_and(|b| (*t - b) / took >= 0.2)).map(|(pid, _)| *pid));
+        found
+    }
+
     /// 強制終了（閉じてよい一覧に登録したものだけに使う）
     pub fn terminate(pid: u32) -> bool {
         let Some(h) = open(pid, PROCESS_TERMINATE) else { return false };
@@ -216,8 +277,15 @@ mod imp {
     pub fn terminate(_pid: u32) -> bool {
         false
     }
+    pub fn audio_pids() -> std::collections::HashSet<u32> {
+        Default::default()
+    }
+    pub fn working_pids() -> std::collections::HashSet<u32> {
+        Default::default()
+    }
 }
 
+pub use imp::{audio_pids, working_pids};
 pub use imp::{ask_to_close, foreground_pid, is_running, list, path, terminate};
 
 /// pid ファイルに書かれた番号（読めなければ None）
@@ -227,6 +295,22 @@ pub fn pid_from_file(file: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    /// 計算しているプログラム（ここでは自分）は、裏で働いているとみなす
+    #[cfg(windows)]
+    #[test]
+    fn busy_programs_are_working() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let work = std::thread::spawn(move || while !s.load(Ordering::Relaxed) { std::hint::spin_loop() });
+        let found = super::working_pids();
+        stop.store(true, Ordering::Relaxed);
+        work.join().unwrap();
+        assert!(found.contains(&std::process::id()));
+        assert!(!super::audio_pids().contains(&std::process::id()), "音は出していない");
+    }
+
     #[test]
     fn reads_pid_files() {
         let dir = std::env::temp_dir().join(format!("lisorizon-procs-{}", std::process::id()));

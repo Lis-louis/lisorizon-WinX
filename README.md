@@ -142,7 +142,8 @@ Settings are saved in `%LOCALAPPDATA%\lisorizon-winX\config.json` and shared by 
 
 ## CLI
 
-Click "Install the lisorizon command" in Settings → CLI to use `lisorizon` in a terminal (PowerShell, Command Prompt, Windows Terminal). It adds the app's `bin` folder to your PATH; open a new terminal to use it.
+The `lisorizon` command for terminals (PowerShell, Command Prompt, Windows Terminal) is set up by default: opening an app installed with the installer adds its `bin` folder to your PATH (open a new terminal to use it).
+You can install or uninstall it in Settings → CLI; once uninstalled, it stays uninstalled.
 The AI runs through the app's API, so protection, memory limits and queueing all apply. If the app isn't running, it's started without a window.
 
 ```powershell
@@ -184,7 +185,7 @@ lisorizon help                         # everything
 When a model needs more memory than is free, lisorizon closes unused programs first and then loads it (Settings › Memory).
 
 - **Allowed to close**: items on this list are closed automatically and on API requests (asked to close their windows, then force-quit if they do not stop). They are matched by executable path or a pid file
-- **Unused apps**: only if you turn it on, apps you have not used for a while are asked to close their windows (they ask about unsaved documents)
+- **Unused apps**: only if you turn it on, apps you have not used for a while are asked to close their windows, longest unused first (they ask about unsaved documents). Apps working in the background, such as playing sound or computing, are left alone
 - **Other apps**: only when you press Close in the list in Settings
 - **Never closed**: Windows components (the Windows folder and Store apps), the app in front, other users' or service processes, lisorizon itself, and the never-close list (terminal and editor apps are on it from the start)
 
@@ -202,7 +203,7 @@ http://127.0.0.1:8081/v1
 |---|---|
 | `GET /v1/models` | Available models (`loaded` tells whether one is loaded) |
 | `POST /v1/chat/completions` | Chat (`stream`, `tools` and images supported) |
-| `GET /api/v1/status` | Protection, per-model state, queue length |
+| `GET /api/v1/status` | Protection, per-model state, queue |
 | `POST /api/v1/models/load` | Load a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unload a model (all of them without `model`) |
 | `POST /api/v1/models/pull` | Download from Hugging Face (`{"model": "author/name[:QUANT]"}`; progress in status `download`) |
@@ -241,15 +242,21 @@ curl.exe http://127.0.0.1:8081/v1/chat/completions -H "Authorization: Bearer lsk
 
 ### For app developers
 
-Many apps can share lisorizon-winX. To protect the PC, the API may refuse a request instead of making it wait. Be ready for these replies.
+Many apps can share lisorizon-winX. Requests join a queue and are answered when their turn comes instead of being refused (up to 30 minutes).
+
+- While protection is pausing the AI, free memory is short, or another request is using a model, requests wait until things settle
+- After a model is unloaded because memory ran short, nothing is reloaded for 5 minutes, and for 30 minutes models of that size or larger wait for 2 GB more free memory than usual (so they aren't loaded and dropped over and over)
+- A model loaded by another app isn't swapped out until it has been idle for the "unload idle models" time. Models last used with the same key are swapped without waiting (only when loading fails are idle models unloaded for a retry)
+- With `stream: true`, a comment line `: lisorizon queue reason=… position=… waited=…` arrives every 10 seconds while waiting (OpenAI clients skip it). Use a long connection timeout (30 minutes or more)
+- Once those lines have started, failures arrive as an `error` event in the stream instead of a status code
+- `queue` in `GET /api/v1/status` lists waiting requests with the model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited. For `memory` it also shows what is needed (`need_gb`) and free (`free_gb`)
+- `last_unload` in the same reply shows the last unloaded models and why (`idle`, `replaced`, `requested`, `memory_pressure`, `swapping`, `swap_grew`, `protection`); `cooldown_s` is the seconds until models can be loaded again after a protective unload
 
 | Status | `error.code` | Meaning |
 |---|---|---|
-| 503 | `protection_paused` | Paused to protect the PC (heat, page-file writing, memory, battery) |
-| 503 | `memory_low` | Not enough free memory to load the model |
-| 503 | `model_cooldown` | A model was just unloaded for protection; apps can't reload it for 5 minutes |
-| 503 | `model_in_use` | Loading would unload a model used within the last 2 minutes |
+| 503 | `queue_timeout`, `protection_paused` | Its turn didn't come, or protection stayed on, for 30 minutes |
 | 429 | `too_many_requests` | This app already has 4 requests (16 in all) running or waiting |
+| 503 | `memory_low`, `model_cooldown`, `model_in_use` | Returned by 0.1.14 and earlier (newer versions wait instead) |
 
 - These replies carry a `Retry-After` header and `error.retry_after` (seconds). Wait at least that long before retrying; don't retry in a tight loop
 - Requests with the same priority take turns between apps
@@ -261,7 +268,8 @@ Many apps can share lisorizon-winX. To protect the PC, the API may refuse a requ
 ### Keep it running
 
 - **Keeps running in the notification area when the window is closed**: closing the window doesn't stop the API. Open or quit from the icon in the taskbar's notification area
-- **At sign-in, start the API without opening a window**: registers the app in your account's startup items (`HKCU\…\Run` in the registry). Turning it off removes it
+- **At sign-in, start the API without opening a window**: on by default. Opening an app installed with the installer registers it in your account's startup items (`HKCU\…\Run` in the registry). Turning it off removes it
+- **Loading log**: why models were loaded, waited or unloaded, and why protection paused (with the temperature and free memory), is kept in `%LOCALAPPDATA%\lisorizon-winX\logs\models.log` (only on this PC, never conversation content; a new file every 1 MB, keeping one older file)
 
 ## Good to know
 

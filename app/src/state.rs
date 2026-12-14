@@ -13,6 +13,7 @@ use lisorizon_core::governor::{uptime, Governor, GovernorPacer, Pacer};
 use lisorizon_core::lang::say;
 use lisorizon_core::memory_guard::{GuardAction, GuardModel, GuardReason, MemoryGuard};
 use lisorizon_core::memory_reclaim;
+use lisorizon_core::model_log::{ModelLog, UnloadReason};
 use lisorizon_core::protection::{Decision, HaltReason, Reading};
 use lisorizon_core::scheduling::{self as sched, Priority};
 use lisorizon_core::tools::{self, mcp::MCPHub};
@@ -110,10 +111,11 @@ pub struct Ui {
     /// 取ってきて確かめた、新しい版のインストーラー
     pub update_ready: Option<PathBuf>,
     pub update_downloading: bool,
-    pub open_at_login: bool,
     pub settings_tab: String,
     allowed: HashMap<Uuid, HashSet<String>>,
     swap_halt_since: Option<Instant>,
+    /// 保護で止まり始めた時刻と理由（記録に残すため）
+    halted: Option<(Instant, Vec<HaltReason>)>,
     guard: MemoryGuard,
     closing: bool,
     switching: bool,
@@ -177,7 +179,9 @@ impl App {
         let _ = config::file::save(&cfg);
         let sensors = SensorReader::new();
         let governor = Governor::new(cfg.protection.level.settings(), move || sensors.read());
-        let pool = ModelPool::new(Policy::default());
+        let log = ModelLog::new(paths::model_log());
+        log.write(&format!("start version={VERSION} hidden={hidden}"));
+        let pool = ModelPool::new(Policy::default(), move |line| log.write(line));
         let memory = Arc::new(MemoryStore::new(paths::memory()));
         let store = ConversationStore::new(paths::conversations());
         let keys = load_keys();
@@ -213,10 +217,10 @@ impl App {
             checking_update: false,
             update_ready: None,
             update_downloading: false,
-            open_at_login: login::is_on(),
             settings_tab: "general".into(),
             allowed: HashMap::new(),
             swap_halt_since: None,
+            halted: None,
             closing: false,
             switching: false,
             reclaim_candidates: vec![],
@@ -265,10 +269,26 @@ impl App {
         app.refresh();
         app.reload_list();
         *app.config_stamp.lock() = stamp(&paths::config());
-        if app.ui.lock().open_at_login {
+        app.apply_startup();
+        app
+    }
+
+    /// サインイン時の起動と lisorizon コマンド（どちらも初めからオン）を、設定に合わせる。
+    /// 自動で入れるのは、インストーラーで入れたアプリだけ（開発中のビルドや試験では、Windows 全体の設定を変えない）
+    fn apply_startup(&self) {
+        let (login, cli) = {
+            let ui = self.ui.lock();
+            (ui.config.general.open_at_login, ui.config.cli.install)
+        };
+        let installed = crate::updater::installed().is_some();
+        if !login {
+            login::set(false);
+        } else if installed || login::is_on() {
             login::set(true); // アプリを動かしたときに場所を直す
         }
-        app
+        if cli && installed && !paths::is_custom_home() && crate::cli_install::installed().is_none() {
+            crate::cli_install::install();
+        }
     }
 
     /// 起動の指定：--serve（API を始める）・--load-model <名前>
@@ -330,6 +350,9 @@ impl App {
     }
 
     fn config_changed(self: &Arc<Self>, old: &AppConfig, new: &AppConfig) {
+        if old.general.open_at_login != new.general.open_at_login {
+            login::set(new.general.open_at_login);
+        }
         if old.protection.level != new.protection.level {
             self.governor.set_settings(new.protection.level.settings());
         }
@@ -421,6 +444,8 @@ impl App {
             grow_for_work: c.chat.grow_for_work,
             gpu: c.models.gpu,
             gpu_gb: self.gpus.lock().as_ref().and_then(|g| g.first().map(|g| g.memory_gb)),
+            // キューで待つほかのアプリの頼みは、ほかのアプリのモデルが「使っていないモデルを降ろす」時間で自然に降りるまで待つ
+            app_keep_seconds: (c.models.unload_after_minutes.max(1) * 60) as f64,
         };
         self.pool.set_policy(policy);
     }
@@ -460,6 +485,7 @@ impl App {
         };
         let limits = chat.map(|m| (self.pool.context_limit(&m, TaskKind::Chat), self.pool.context_limit(&m, TaskKind::Work)));
         self.ui.lock().limits = limits;
+        self.log_pauses(&decision, &reading);
         self.guard_memory(&reading).await;
         self.watch_config();
         // 新しい版：1 日に 1 回
@@ -491,7 +517,7 @@ impl App {
         };
         if unload {
             self.stop();
-            self.pool.unload_for_protection(None).await;
+            self.pool.unload_for_protection(None, UnloadReason::Protection, &memory_detail(&reading)).await;
             let mut ui = self.ui.lock();
             ui.loaded = self.pool.loaded();
             ui.error = Some(say(
@@ -501,6 +527,30 @@ impl App {
         }
         crate::tray::update(self);
         self.emit_state();
+    }
+
+    /// 保護で止まった・再開したことと、そのときの温度・メモリを残す（「よく止まる」と言われたとき、何が原因かをたどれるように）
+    fn log_pauses(&self, decision: &Decision, reading: &Reading) {
+        let line = {
+            let mut ui = self.ui.lock();
+            let before = ui.halted.as_ref().map(|(_, r)| r.clone()).unwrap_or_default();
+            if before == decision.reasons {
+                return;
+            }
+            let codes = decision.reasons.iter().map(|r| r.code()).collect::<Vec<_>>().join(",");
+            let temp = reading.chip_c.map(|c| format!(" chip_c={c:.0}")).unwrap_or_default();
+            let battery = reading.battery_percent.filter(|_| reading.on_battery).map(|p| format!(" battery={p}")).unwrap_or_default();
+            let detail = format!("{temp}{battery} {}", memory_detail(reading));
+            if decision.is_halted() {
+                let since = ui.halted.as_ref().map(|(t, _)| *t).unwrap_or_else(Instant::now);
+                ui.halted = Some((since, decision.reasons.clone()));
+                format!("pause reason={codes}{detail}")
+            } else {
+                let lasted = ui.halted.take().map(|(t, _)| t.elapsed().as_secs()).unwrap_or(0);
+                format!("resume paused_s={lasted}{detail}")
+            }
+        };
+        self.pool.log(&line);
     }
 
     /// 使っていないモデルを降ろす。メモリの圧迫やスワップへの書き出しが始まったら、すぐ降ろす
@@ -520,16 +570,16 @@ impl App {
                 let names: Vec<String> = names.into_iter().filter(|n| !(generating && chat.as_deref() == Some(n))).collect();
                 if r == GuardReason::Idle {
                     for n in &names {
-                        self.pool.unload(n).await;
+                        self.pool.unload(n, UnloadReason::Idle, "").await;
                     }
                 } else {
-                    self.pool.unload_for_protection(Some(names)).await;
+                    self.pool.unload_for_protection(Some(names), unload_reason(r), &memory_detail(reading)).await;
                 }
                 r
             }
             GuardAction::UnloadAll(r) => {
                 self.stop();
-                self.pool.unload_for_protection(None).await;
+                self.pool.unload_for_protection(None, unload_reason(r), &memory_detail(reading)).await;
                 r
             }
         };
@@ -735,7 +785,8 @@ impl App {
         self.emit_state();
         let models = self.ui.lock().models.clone();
         self.pool.set_catalog(models);
-        let r = self.pool.load(&m.name, true).await;
+        // 画面からの頼みは、キューで待たせない（待つのはほかのアプリの頼みだけ）
+        let r = self.pool.load(&m.name, false, None).await;
         {
             let mut ui = self.ui.lock();
             ui.loading_name = None;
@@ -763,7 +814,7 @@ impl App {
         if self.ui.lock().chat_model.as_deref() == Some(name) {
             self.stop();
         }
-        self.pool.unload(name).await;
+        self.pool.unload(name, UnloadReason::Requested, "").await;
         self.ui.lock().loaded = self.pool.loaded();
         self.emit_state();
     }
@@ -1673,12 +1724,6 @@ impl App {
 
     // MARK: 終わり
 
-    pub fn set_open_at_login(&self, on: bool) {
-        login::set(on);
-        self.ui.lock().open_at_login = login::is_on();
-        self.emit_state();
-    }
-
     /// GPU の計算が終わってから閉じる
     pub async fn shutdown(self: &Arc<Self>) {
         self.ui.lock().closing = true;
@@ -1794,7 +1839,6 @@ impl App {
                 "updateReady": ui.update_ready.is_some(),
                 "updateDownloading": ui.update_downloading,
                 "canAutoUpdate": crate::updater::installed().is_some(),
-                "openAtLogin": ui.open_at_login,
                 "keys": keys,
                 "download": self.downloader.state.lock().as_ref().filter(|s| !s.done && s.error.is_none()).map(|s| json!({"model": s.model, "progress": s.progress})),
                 "tools": tools::ENTRIES.iter().map(|e| json!({"name": e.name, "ja": e.ja, "en": e.en})).collect::<Vec<_>>(),
@@ -1806,6 +1850,27 @@ impl App {
         v["approval"] = json!(approval);
         v
     }
+}
+
+fn unload_reason(r: GuardReason) -> UnloadReason {
+    match r {
+        GuardReason::Idle => UnloadReason::Idle,
+        GuardReason::Pressure => UnloadReason::MemoryPressure,
+        GuardReason::Swapping => UnloadReason::Swapping,
+        GuardReason::SwapGrew => UnloadReason::SwapGrew,
+    }
+}
+
+/// そのときの PC の様子（記録に残す）
+fn memory_detail(r: &Reading) -> String {
+    let mut v = vec![];
+    if let Some(g) = r.available_gb {
+        v.push(format!("free_gb={g:.1}"));
+    }
+    if let Some(g) = r.swap_gb {
+        v.push(format!("swap_gb={g:.1}"));
+    }
+    v.join(" ")
 }
 
 pub fn error_text(e: &anyhow::Error) -> String {

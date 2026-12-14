@@ -77,6 +77,39 @@ pub fn gpu_available() -> bool {
     backend().supports_gpu_offload()
 }
 
+/// GPU に、あと `bytes` だけ置けるか。試しに取って、すぐ返す。
+/// 画像を読む部品を GPU に置くとき、llama.cpp は足りるかを確かめず、足りないとアプリごと落ちる（clip.cpp）ので、先に調べる
+fn gpu_has_room(bytes: u64) -> bool {
+    use llama_cpp_sys_2 as sys;
+    /// 1 度に取れる大きさには上限があるので、分けて取る
+    const PIECE: u64 = 256 * 1024 * 1024;
+    unsafe {
+        // clip.cpp と同じ選び方：専用の GPU、無ければ内蔵の GPU
+        let mut dev = sys::ggml_backend_dev_by_type(sys::GGML_BACKEND_DEVICE_TYPE_GPU);
+        if dev.is_null() {
+            dev = sys::ggml_backend_dev_by_type(sys::GGML_BACKEND_DEVICE_TYPE_IGPU);
+        }
+        if dev.is_null() {
+            return false;
+        }
+        let kind = sys::ggml_backend_dev_buffer_type(dev);
+        let (mut taken, mut left) = (vec![], bytes);
+        while left > 0 {
+            let size = left.min(PIECE);
+            let b = sys::ggml_backend_buft_alloc_buffer(kind, size as usize);
+            if b.is_null() {
+                break;
+            }
+            taken.push(b);
+            left -= size;
+        }
+        for b in taken {
+            sys::ggml_backend_buffer_free(b);
+        }
+        left == 0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LoadOptions {
     pub name: String,
@@ -317,7 +350,13 @@ fn worker(opts: LoadOptions, cancel: Arc<AtomicBool>, rx: std_mpsc::Receiver<Cmd
     };
     let mut mtmd = None;
     if let Some(p) = &opts.mmproj {
-        let params = MtmdContextParams { use_gpu: opts.gpu, print_timings: false, n_threads: threads(), ..Default::default() };
+        // 部品の大きさと、画像を計算する作業用の分が GPU に入らなければ、この部品だけ CPU で動かす（画像を読むのが遅くなるだけ）
+        let need = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) + 512 * 1024 * 1024;
+        let use_gpu = opts.gpu && gpu_available() && gpu_has_room(need);
+        if opts.gpu && !use_gpu {
+            tracing::warn!("not enough GPU memory for the image part; using the CPU for it");
+        }
+        let params = MtmdContextParams { use_gpu, print_timings: false, n_threads: threads(), ..Default::default() };
         match MtmdContext::init_from_file(&p.to_string_lossy(), &model, &params) {
             Ok(m) if m.support_vision() => mtmd = Some(m),
             Ok(_) => {}

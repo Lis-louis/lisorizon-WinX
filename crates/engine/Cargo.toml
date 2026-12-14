@@ -27,6 +27,8 @@ tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["openmp", "mtmd"] }
+# GPU のメモリが足りるかを、試しに取って確かめる（llama-cpp-2 と同じ版にそろえる）
+llama-cpp-sys-2 = { version = "0.1.161", default-features = false }
 minijinja = { version = "2", features = ["loader", "json", "builtins", "preserve_order"] }
 minijinja-contrib = { version = "2", features = ["pycompat", "datetime"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }

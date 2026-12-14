@@ -255,7 +255,7 @@ function openSettings() {
   sheetRender = () => {
     // 打っている途中の入力は描き直さない
     if (box.contains(document.activeElement) && document.activeElement.matches('input[type=text], input[type=password], input[type=number], textarea')) return;
-    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.skills, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
+    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.skills, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
     if (k !== key) {
       key = k;
       draw();
@@ -288,8 +288,8 @@ const PANES = {
         line(L('モデルを読み込むメモリが足りないとき、閉じてよい一覧のものを閉じる', 'When a model needs more memory, close the items you allowed'), toggle(m.autoReclaim, (v) => setConfig((c) => (c.memory.autoReclaim = v)))),
         line(L('しばらく使っていないアプリにも、終了を頼む', 'Also ask apps you have not used for a while to quit'), toggle(m.quitIdleApps, (v) => setConfig((c) => (c.memory.quitIdleApps = v)), !m.autoReclaim)),
         line(L('使っていないとみなす', 'Unused after'), select(m.idleMinutes, mins.map((n) => [n, L(`${n} 分`, `${n} min`)]), (v) => setConfig((c) => (c.memory.idleMinutes = +v)), !m.quitIdleApps)),
-        note(L('Windows のもの・いま前に出ているアプリ・ほかの利用者やサービスのもの・lisorizon 自身・閉じない一覧のものは、閉じません。アプリには窓を閉じるよう頼みます（保存していない書類があれば、アプリがたずねます）。閉じたときは通知でお知らせします。',
-          'lisorizon never closes Windows components, the app in front, other users\' or service processes, itself, or anything on the never-close list. Apps are asked to close their windows (they ask about unsaved documents). You get a notification when something is closed.')),
+        note(L('Windows のもの・いま前に出ているアプリ・ほかの利用者やサービスのもの・lisorizon 自身・閉じない一覧のものは、閉じません。アプリには窓を閉じるよう頼みます（保存していない書類があれば、アプリがたずねます）。長く使っていないものから順に頼み、音を出している・計算しているなど、裏で働いているアプリには頼みません。閉じたときは通知でお知らせします。',
+          'lisorizon never closes Windows components, the app in front, other users\' or service processes, itself, or anything on the never-close list. Apps are asked to close their windows (they ask about unsaved documents), longest unused first; apps working in the background (playing sound, computing) are left alone. You get a notification when something is closed.')),
       ]),
       section(L('いま閉じられるもの', 'Can be closed now'), [
         line(L('空いているメモリ', 'Free memory'), h('span.val.digits', free != null ? free.toFixed(1) + ' GB' : '–')),
@@ -315,7 +315,7 @@ const PANES = {
     return [
       section(L('動かし方', 'Running'), [
         line(L('窓を閉じても通知領域で動き続ける', 'Keep running in the notification area after closing the window'), toggle(g.keepRunning, (v) => setConfig((c) => (c.general.keepRunning = v)))),
-        line(L('サインインしたら、窓を出さずに API を始める', 'At sign-in, start the API without opening a window'), toggle(S.openAtLogin, (v) => invoke('set_open_at_login', { on: v }))),
+        line(L('サインインしたら、窓を出さずに API を始める', 'At sign-in, start the API without opening a window'), toggle(g.openAtLogin, (v) => setConfig((c) => (c.general.openAtLogin = v)))),
         note(L('次のサインインから効きます。アプリを別の場所に動かしたら、一度このアプリを開いてください。', 'Takes effect from the next sign-in. If you move the app, open it once.')),
       ]),
       section(L('アップデート', 'Updates'), [
@@ -583,7 +583,7 @@ const PANES = {
           if (keyName.value.trim()) invoke('add_key', { name: keyName.value, priority: pr, canManage: manage });
         } }, L('鍵を作る', 'Create key'))),
         note(L('優先度の高い頼みが先に動きます。同じ優先度なら、アプリごとにかわりばんこです。鍵のないアプリは「ふつう」、この画面の会話は「高い」です。新しい鍵は、すでに読み込んだモデルだけ使えます（「…」で変えられます）。', 'Higher-priority requests run first; apps with the same priority take turns. Apps without a key are Normal; chats in this app are High. New keys can use only models that are already loaded (change this with “…”).')),
-        note(L('どのアプリも、同時に頼めるのは 4 件まで（全体で 16 件）です。保護で止まっているときや、保護のためにモデルを降ろした直後（5 分）は、待たせずに「あとで」（Retry-After）と返します。', 'Each app can have up to 4 requests at once (16 in total). While protection is pausing the AI, or for 5 minutes after models were unloaded for protection, requests get an immediate “try later” (Retry-After) instead of waiting.')),
+        note(L('どのアプリも、同時に頼めるのは 4 件まで（全体で 16 件）です。保護で止まっているときや、空いているメモリが足りないとき、ほかのアプリがモデルを使っているときは、断らずに順番が来るまで待ちます（最大 30 分）。', 'Each app can have up to 4 requests at once (16 in total). While protection is pausing the AI, memory is short, or another app is using a model, requests wait their turn instead of being refused (up to 30 minutes).')),
       ]),
     ];
   },
@@ -618,7 +618,7 @@ const PANES = {
         h('div.line', h('button.btn', { onclick: () => act(true) }, st.installed ? L('入れ直す', 'Reinstall') : L('lisorizon コマンドを入れる', 'Install the lisorizon command')),
           st.installed ? h('button.btn', { onclick: () => act(false) }, L('外す', 'Uninstall')) : null),
         st.message ? note(st.message) : null,
-        note(L('アプリと同じフォルダの bin を、あなたの PATH に足します（管理者の許しは要りません）。入れたあとに開いた端末で使えます。', 'Adds the bin folder next to the app to your PATH (no administrator rights needed). Works in terminals opened afterwards.')),
+        note(L('アプリと同じフォルダの bin を、あなたの PATH に足します（管理者の許しは要りません）。初めから入れる設定で、外すと、次に開いても入れ直しません。入れたあとに開いた端末で使えます。', 'Adds the bin folder next to the app to your PATH (no administrator rights needed). It is installed by default; if you uninstall it, it stays uninstalled. Works in terminals opened afterwards.')),
       ]),
       section(L('使い方', 'Usage'), [h('div.line', h('div.examples', examples.map(([cmd, what]) => [h('span.mono.selectable', cmd), h('span.secondary', what)])))]),
       section(L('CLI の設定', 'CLI settings'), [

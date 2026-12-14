@@ -31,7 +31,8 @@ fn round1(x: f64) -> f64 {
 
 impl App {
     /// いま動いているものの様子（前に出ているか・使っていない時間を足す）
-    fn reclaim_snapshot(&self) -> (Vec<Process>, HashMap<String, u32>) {
+    /// working：裏で働いているもの
+    fn reclaim_snapshot(&self, working: &HashSet<u32>) -> (Vec<Process>, HashMap<String, u32>) {
         let (settings, active) = {
             let ui = self.ui.lock();
             (ui.config.memory.normalized(), ui.app_active_at.clone())
@@ -58,6 +59,7 @@ impl App {
                     is_app: p.has_window,
                     is_frontmost: frontmost,
                     idle_seconds: idle,
+                    is_working: working.contains(&p.pid),
                 }
             })
             .collect();
@@ -70,8 +72,13 @@ impl App {
         (list, files)
     }
 
+    /// 画面に出すとき：すぐ分かる音だけを見る（計算しているかは調べるのに 1 秒かかるので、自動で閉じるときだけ見る）
     fn reclaim_list(&self) -> (Vec<Process>, Vec<Candidate>) {
-        let (list, files) = self.reclaim_snapshot();
+        self.reclaim_list_with(&lisorizon_procs::audio_pids())
+    }
+
+    fn reclaim_list_with(&self, working: &HashSet<u32>) -> (Vec<Process>, Vec<Candidate>) {
+        let (list, files) = self.reclaim_snapshot(working);
         let settings = self.ui.lock().config.memory.clone();
         let candidates = memory_reclaim::candidates(&list, &settings, std::process::id(), &files);
         (list, candidates)
@@ -89,7 +96,10 @@ impl App {
             ui.reclaim_asked.retain(|_, at| at.elapsed() < Duration::from_secs(600));
             ui.reclaim_asked.keys().copied().collect()
         };
-        let (list, candidates) = self.reclaim_list();
+        // 登録したものは、働いていても閉じる。使っていないアプリを閉じる設定のときだけ調べる
+        let idle_apps = self.ui.lock().config.memory.quit_idle_apps;
+        let working = if only_registered || !idle_apps { HashSet::new() } else { tokio::task::spawn_blocking(lisorizon_procs::working_pids).await.unwrap_or_default() };
+        let (list, candidates) = self.reclaim_list_with(&working);
         let settings = {
             let mut ui = self.ui.lock();
             ui.reclaim_candidates = candidates.clone();

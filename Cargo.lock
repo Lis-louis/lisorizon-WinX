@@ -2547,6 +2547,7 @@ dependencies = [
  "futures",
  "lisorizon-core",
  "llama-cpp-2",
+ "llama-cpp-sys-2",
  "minijinja",
  "minijinja-contrib",
  "parking_lot",

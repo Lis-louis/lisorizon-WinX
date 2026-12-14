@@ -181,7 +181,6 @@ fn main() {
             commands::memory_allow,
             commands::memory_never,
             commands::memory_close_registered,
-            commands::set_open_at_login,
             commands::reveal,
             commands::reveal_models,
             commands::copy_text,
