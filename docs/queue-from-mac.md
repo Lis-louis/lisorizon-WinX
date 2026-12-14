@@ -30,3 +30,29 @@
 2. 2 つのアプリから別のモデルを頼み、あとの頼みが 503 にならずに待ち、前のモデルが「使っていないモデルを降ろす」の時間で降りたあとに答えること
 3. 待っている間、`curl -N` のストリームに `: lisorizon queue reason=model_recently_used …` が 10 秒ごとに届くこと。`/api/v1/status` の `queue` に出ること
 4. 待っている途中で接続を切ると、列から消えること
+
+---
+
+# 初めからオン・理由の記録（2026-12-14 に追加。MLX 0.8.4 と同じ）
+
+## 変えたこと
+
+- `general.openAtLogin`・`cli.install`：どちらも初期値はオン（前の版の設定でも、項目が無ければオン）。切れば切ったまま
+  - 自動で登録するのは、インストーラーで入れたアプリ（隣に `uninstall.exe` がある）だけ。`LISORIZON_HOME` のときは何もしない
+  - 画面のスイッチは設定（`config.json`）を変え、`config_changed` がレジストリに写す。`set_open_at_login` は無くした
+- `app/src/cli_install.rs`：利用者の PATH が**読めないときは何も書かない**（前は空とみなして書くので、PATH を消すおそれがあった）
+- `crates/core/src/model_log.rs`：`logs\models.log` に、読み込み・待ち・降ろしの理由を残す
+- `/api/v1/status`：`queue` に `need_gb`・`free_gb`、ほかに `last_unload`・`cooldown_s`
+
+## Mac で確かめたこと
+
+- `cargo test -p lisorizon-core --lib`：80 通過。落ちた 1 件は前と同じ（Windows のパスを使う試験）
+- llama.cpp と C の部品を空に差し替えた写しで、`cargo check --target x86_64-pc-windows-msvc`：engine・app・cli ともエラーなし（型だけ。動かしてはいない）
+
+## Windows で確かめること（リリースの前に必ず）
+
+1. `cargo test` と、インストーラーの組み立て
+2. 前の版から入れ替えて開くと、`HKCU\...\Run` に `lisorizon-winX` が入り、利用者の PATH の**元の中身が残ったまま** `bin` が 1 つだけ足されること
+3. 設定で「サインインしたら…」を切る・CLI を「外す」→ 開き直しても、入れ直されないこと
+4. サインインし直すと、窓なしで API（8081）が答えること
+5. 大きいモデルを頼んで空きを足りなくし、`/api/v1/status` の `queue` に `memory` と `need_gb`・`free_gb` が出て、`models.log` に `wait`・`load`・`unload` が残ること

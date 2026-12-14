@@ -142,7 +142,8 @@ Settings are saved in `%LOCALAPPDATA%\lisorizon-winX\config.json` and shared by 
 
 ## CLI
 
-Click "Install the lisorizon command" in Settings → CLI to use `lisorizon` in a terminal (PowerShell, Command Prompt, Windows Terminal). It adds the app's `bin` folder to your PATH; open a new terminal to use it.
+The `lisorizon` command for terminals (PowerShell, Command Prompt, Windows Terminal) is set up by default: opening an app installed with the installer adds its `bin` folder to your PATH. Open a new terminal to use it.
+You can remove it in Settings → CLI (once removed, it is not added again).
 The AI runs through the app's API, so protection, memory limits and queueing all apply. If the app isn't running, it's started without a window.
 
 ```powershell
@@ -246,7 +247,8 @@ Several apps can share lisorizon-winX. Requests wait in a queue and are answered
 - While the AI is paused to protect the PC, free memory is short, or another request is using the model, the request waits until things settle.
 - A model another app loaded is not unloaded until it has gone unused for the “Unload unused models after” time, so models don't keep reloading. A model last used by the same API key is swapped right away.
 - For `stream: true` requests, a comment line `: lisorizon queue reason=… position=… waited=…` arrives every 10 seconds while waiting (OpenAI clients skip it). Use a long client timeout (30 minutes or more).
-- `queue` in `GET /api/v1/status` lists waiting requests: model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited.
+- `queue` in `GET /api/v1/status` lists waiting requests: model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited. For `memory` it also shows how much is needed (`need_gb`) and free (`free_gb`).
+- In the same reply, `last_unload` shows the last unloaded models and why (`idle`, `replaced`, `requested`, `memory_pressure`, `swapping`, `swap_grew`, `protection`), and `cooldown_s` shows the seconds until models can load again after a protective unload.
 
 | Status | `error.code` | Meaning |
 |---|---|---|
@@ -264,7 +266,8 @@ Several apps can share lisorizon-winX. Requests wait in a queue and are answered
 ### Keep it running
 
 - **Keeps running in the notification area when the window is closed**: closing the window doesn't stop the API. Open or quit from the icon in the taskbar's notification area
-- **At sign-in, start the API without opening a window**: registers the app in your account's startup items (`HKCU\…\Run` in the registry). Turning it off removes it
+- **At sign-in, start the API without opening a window**: on by default. Opening an app installed with the installer registers it in your account's startup items (`HKCU\…\Run` in the registry). Turning it off removes it
+- **Model log**: why models were loaded, kept waiting or unloaded is written to `%LOCALAPPDATA%\lisorizon-winX\logs\models.log` (on this PC only, never chat content; a new file starts at 1 MB and one older file is kept)
 
 ## Good to know
 

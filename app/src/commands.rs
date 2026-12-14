@@ -282,10 +282,6 @@ pub fn open_release(app: S) {
     app.open_release();
 }
 #[tauri::command]
-pub fn set_open_at_login(app: S, on: bool) {
-    app.set_open_at_login(on);
-}
-#[tauri::command]
 pub fn reveal(what: String) {
     let p = match what.as_str() {
         "config" => paths::config(),
@@ -340,8 +336,15 @@ pub fn cli_installed() -> Option<String> {
     crate::cli_install::installed()
 }
 #[tauri::command]
-pub fn cli_install(install: bool) -> String {
-    if install { crate::cli_install::install() } else { crate::cli_install::uninstall() }
+pub fn cli_install(app: S, install: bool) -> String {
+    let message = if install { crate::cli_install::install() } else { crate::cli_install::uninstall() };
+    // できたときだけ設定に残す（外したら、次に開いたときに、また入れない）
+    if crate::cli_install::installed().is_some() == install {
+        let mut c = app.inner().ui.lock().config.clone();
+        c.cli.install = install;
+        app.inner().set_config(c);
+    }
+    message
 }
 #[tauri::command]
 pub fn quit(handle: tauri::AppHandle) {

@@ -226,7 +226,7 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
                 return Err(APIError::new(403, "this API key cannot load or unload models"));
             }
             match access::manage_model(&body)? {
-                Some(n) => pool.unload(&n).await,
+                Some(n) => pool.unload(&n, lisorizon_core::model_log::UnloadReason::Requested, "").await,
                 None => pool.unload_all().await,
             }
             Ok(json_response(status(s).await))
@@ -275,9 +275,17 @@ fn prepare(s: &Arc<Shared>, caller: &access::Caller, mut chat: ChatRequest, leas
     })
 }
 
+/// GB を 0.1 までにする
+fn tenth(g: f64) -> f64 {
+    (g * 10.0).round() / 10.0
+}
+
 /// PC の保護で止まっている間は、断らずに待つ（キュー）。待ちすぎたら断る
 async fn wait_while_paused(s: &Arc<Shared>) -> Result<(), APIError> {
     let started = Instant::now();
+    if let Some((why, _)) = (s.ctx.paused)() {
+        s.ctx.pool.log(&format!("wait reason=paused why={why}"));
+    }
     while let Some((why, retry)) = (s.ctx.paused)() {
         if started.elapsed().as_secs_f64() > queue::MAX_WAIT {
             return Err(APIError::new(503, why).with_code(APIError::PROTECTION_PAUSED).retry(retry));
@@ -454,7 +462,11 @@ async fn status(s: &Arc<Shared>) -> Value {
         "models": models,
         "recent": pool.recent(),
         "waiting": pool.gate.waiting_count(),
-        "queue": pool.queued().into_iter().map(|(model, reason, waited)| json!({"model": model, "reason": reason.as_str(), "waited_s": waited as u64})).collect::<Vec<_>>(),
+        "queue": pool.queued().into_iter().map(|(q, waited)| json!({
+            "model": q.model, "reason": q.reason.as_str(), "waited_s": waited as u64, "need_gb": q.need_gb.map(tenth), "free_gb": q.free_gb.map(tenth),
+        })).collect::<Vec<_>>(),
+        "last_unload": pool.last_unload().map(|u| json!({"models": u.models, "reason": u.reason.as_str(), "seconds_ago": (lisorizon_core::governor::uptime() - u.at) as u64})),
+        "cooldown_s": pool.cooldown_left().ceil() as u64,
         "requests": s.admission.running(),
         "download": (s.ctx.download)(),
     })

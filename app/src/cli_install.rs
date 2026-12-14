@@ -12,10 +12,15 @@ pub fn bin_dir() -> Option<PathBuf> {
     dir.join("lisorizon.exe").is_file().then_some(dir)
 }
 
-fn user_path() -> (Option<RegKey>, String) {
-    let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE) else { return (None, String::new()) };
-    let v = k.get_raw_value("Path").ok().and_then(|v| String::from_reg_value(&v).ok()).unwrap_or_default();
-    (Some(k), v)
+/// 利用者の PATH。読めないときは None（空とみなして書くと、いまの PATH を消してしまうので、何も書かない）
+fn user_path() -> Option<(RegKey, String)> {
+    let k = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE).ok()?;
+    let v = match k.get_raw_value("Path") {
+        Ok(v) => String::from_reg_value(&v).ok()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(), // まだ無い
+        Err(_) => return None,
+    };
+    Some((k, v))
 }
 
 fn same(a: &str, b: &std::path::Path) -> bool {
@@ -24,7 +29,7 @@ fn same(a: &str, b: &std::path::Path) -> bool {
 
 pub fn installed() -> Option<String> {
     let dir = bin_dir()?;
-    let (_, path) = user_path();
+    let (_, path) = user_path()?;
     path.split(';').any(|p| same(p, &dir)).then(|| dir.join("lisorizon.exe").display().to_string())
 }
 
@@ -48,7 +53,7 @@ fn write(k: &RegKey, value: &str) -> std::io::Result<()> {
 
 pub fn install() -> String {
     let Some(dir) = bin_dir() else { return say("CLI が見つかりません。", "The CLI was not found.") };
-    let (Some(k), path) = user_path() else { return say("入れられませんでした。", "Could not install.") };
+    let Some((k, path)) = user_path() else { return say("入れられませんでした。", "Could not install.") };
     if path.split(';').any(|p| same(p, &dir)) {
         return say("入れました。新しく開いた端末で lisorizon と打ってください。", "Installed. Type lisorizon in a new terminal.");
     }
@@ -64,7 +69,7 @@ pub fn install() -> String {
 
 pub fn uninstall() -> String {
     let Some(dir) = bin_dir() else { return say("外しました。", "Removed.") };
-    let (Some(k), path) = user_path() else { return say("外せませんでした。", "Could not remove.") };
+    let Some((k, path)) = user_path() else { return say("外せませんでした。", "Could not remove.") };
     let new: Vec<&str> = path.split(';').filter(|p| !p.is_empty() && !same(p, &dir)).collect();
     match write(&k, &new.join(";")) {
         Ok(()) => {

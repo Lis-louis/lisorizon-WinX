@@ -255,7 +255,7 @@ function openSettings() {
   sheetRender = () => {
     // 打っている途中の入力は描き直さない
     if (box.contains(document.activeElement) && document.activeElement.matches('input[type=text], input[type=password], input[type=number], textarea')) return;
-    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.skills, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.openAtLogin, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
+    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.skills, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
     if (k !== key) {
       key = k;
       draw();
@@ -315,7 +315,7 @@ const PANES = {
     return [
       section(L('動かし方', 'Running'), [
         line(L('窓を閉じても通知領域で動き続ける', 'Keep running in the notification area after closing the window'), toggle(g.keepRunning, (v) => setConfig((c) => (c.general.keepRunning = v)))),
-        line(L('サインインしたら、窓を出さずに API を始める', 'At sign-in, start the API without opening a window'), toggle(S.openAtLogin, (v) => invoke('set_open_at_login', { on: v }))),
+        line(L('サインインしたら、窓を出さずに API を始める', 'At sign-in, start the API without opening a window'), toggle(g.openAtLogin, (v) => setConfig((c) => (c.general.openAtLogin = v)))),
         note(L('次のサインインから効きます。アプリを別の場所に動かしたら、一度このアプリを開いてください。', 'Takes effect from the next sign-in. If you move the app, open it once.')),
       ]),
       section(L('アップデート', 'Updates'), [
@@ -583,7 +583,7 @@ const PANES = {
           if (keyName.value.trim()) invoke('add_key', { name: keyName.value, priority: pr, canManage: manage });
         } }, L('鍵を作る', 'Create key'))),
         note(L('優先度の高い頼みが先に動きます。同じ優先度なら、アプリごとにかわりばんこです。鍵のないアプリは「ふつう」、この画面の会話は「高い」です。新しい鍵は、すでに読み込んだモデルだけ使えます（「…」で変えられます）。', 'Higher-priority requests run first; apps with the same priority take turns. Apps without a key are Normal; chats in this app are High. New keys can use only models that are already loaded (change this with “…”).')),
-        note(L('どのアプリも、同時に頼めるのは 4 件まで（全体で 16 件）です。保護で止まっているときや、保護のためにモデルを降ろした直後（5 分）は、待たせずに「あとで」（Retry-After）と返します。', 'Each app can have up to 4 requests at once (16 in total). While protection is pausing the AI, or for 5 minutes after models were unloaded for protection, requests get an immediate “try later” (Retry-After) instead of waiting.')),
+        note(L('どのアプリも、同時に頼めるのは 4 件まで（全体で 16 件）です。保護で止まっているときや、保護のためにモデルを降ろした直後（5 分）は、断らずに順番が来るまで待たせます（最大 30 分）。', 'Each app can have up to 4 requests at once (16 in total). While protection is pausing the AI, or for 5 minutes after models were unloaded for protection, requests wait for their turn (up to 30 minutes) instead of being refused.')),
       ]),
     ];
   },
@@ -618,7 +618,7 @@ const PANES = {
         h('div.line', h('button.btn', { onclick: () => act(true) }, st.installed ? L('入れ直す', 'Reinstall') : L('lisorizon コマンドを入れる', 'Install the lisorizon command')),
           st.installed ? h('button.btn', { onclick: () => act(false) }, L('外す', 'Uninstall')) : null),
         st.message ? note(st.message) : null,
-        note(L('アプリと同じフォルダの bin を、あなたの PATH に足します（管理者の許しは要りません）。入れたあとに開いた端末で使えます。', 'Adds the bin folder next to the app to your PATH (no administrator rights needed). Works in terminals opened afterwards.')),
+        note(L('アプリと同じフォルダの bin を、あなたの PATH に足します（管理者の許しは要りません）。インストーラーで入れたアプリは、初めから自動で入れます。外すと、次に開いても入れ直しません。入れたあとに開いた端末で使えます。', 'Adds the bin folder next to the app to your PATH (no administrator rights needed). Apps installed with the installer set this up automatically; once uninstalled here, it is not added again. Works in terminals opened afterwards.')),
       ]),
       section(L('使い方', 'Usage'), [h('div.line', h('div.examples', examples.map(([cmd, what]) => [h('span.mono.selectable', cmd), h('span.secondary', what)])))]),
       section(L('CLI の設定', 'CLI settings'), [

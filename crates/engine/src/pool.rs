@@ -5,6 +5,7 @@ use crate::models::ModelInfo;
 use lisorizon_core::context::{self, ContextMode, ModelShape, TaskKind};
 use lisorizon_core::error::APIError;
 use lisorizon_core::governor::uptime;
+use lisorizon_core::model_log::{self, LastUnload, ModelLog, UnloadReason};
 use lisorizon_core::scheduling::queue::{self, Reason, Step};
 use lisorizon_core::scheduling::{self as sched, PoolEntry, Priority, PriorityGate};
 use parking_lot::Mutex;
@@ -99,6 +100,8 @@ struct State {
     cooldown_until: f64,
     /// 読み込みの順番を待っている頼み（先に来た順）
     queue: Vec<QueuedLoad>,
+    /// 最後に降ろしたときのこと（status で見せる）
+    last_unload: Option<LastUnload>,
 }
 
 /// 読み込みの順番を待っている頼み（status で見せる）
@@ -108,6 +111,11 @@ pub struct QueuedLoad {
     pub model: String,
     pub reason: Reason,
     since: f64,
+    /// 空きメモリを待っているときの、要る量と空いている量（GB）
+    pub need_gb: Option<f64>,
+    pub free_gb: Option<f64>,
+    /// 記録した理由（変わったときだけ書く）
+    noted: Option<Reason>,
 }
 
 /// 列から外す（待つのをやめた・終わったとき）
@@ -117,9 +125,20 @@ struct QueueEntry<'a> {
 }
 
 impl QueueEntry<'_> {
-    fn note(&self, r: Reason) {
-        if let Some(q) = self.pool.state.lock().queue.iter_mut().find(|q| q.id == self.id) {
+    /// 待つ理由を status に出し、変わったときだけ記録する
+    fn note(&self, r: Reason, need_gb: Option<f64>, free_gb: Option<f64>) {
+        let line = {
+            let mut s = self.pool.state.lock();
+            let Some(q) = s.queue.iter_mut().find(|q| q.id == self.id) else { return };
             q.reason = r;
+            q.need_gb = need_gb;
+            q.free_gb = free_gb;
+            let new = r != Reason::Queued && q.noted != Some(r);
+            q.noted = Some(r);
+            new.then(|| model_log::waiting(&q.model, r, need_gb, free_gb))
+        };
+        if let Some(l) = line {
+            self.pool.log(&l);
         }
     }
 }
@@ -127,6 +146,22 @@ impl QueueEntry<'_> {
 impl Drop for QueueEntry<'_> {
     fn drop(&mut self) {
         self.pool.state.lock().queue.retain(|q| q.id != self.id);
+    }
+}
+
+/// 読み込みが途中でやめられた（頼んだアプリが接続を切った）ことも記録する
+struct LoadTrace<'a> {
+    pool: &'a ModelPool,
+    name: &'a str,
+    started: f64,
+    done: bool,
+}
+
+impl Drop for LoadTrace<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.pool.log(&model_log::failed(self.name, uptime() - self.started, "cancelled"));
+        }
     }
 }
 
@@ -148,6 +183,8 @@ pub struct ModelPool {
     state: Mutex<State>,
     policy: Mutex<Policy>,
     loads: Arc<PriorityGate>,
+    /// 読み込み・待ち・降ろしの記録（あとで理由をたどれるように）
+    log: Option<ModelLog>,
 }
 
 /// 使えるモデルを待つ上限（秒）
@@ -163,8 +200,14 @@ pub const KEEP_RECENT_SECONDS: f64 = 120.0;
 pub const COOLDOWN_SECONDS: f64 = 300.0;
 
 impl ModelPool {
-    pub fn new(policy: Policy) -> Arc<Self> {
-        Arc::new(ModelPool { gate: PriorityGate::new(), state: Mutex::new(State::default()), policy: Mutex::new(policy), loads: PriorityGate::new() })
+    pub fn new(policy: Policy, log: Option<ModelLog>) -> Arc<Self> {
+        Arc::new(ModelPool { gate: PriorityGate::new(), state: Mutex::new(State::default()), policy: Mutex::new(policy), loads: PriorityGate::new(), log })
+    }
+
+    pub fn log(&self, text: &str) {
+        if let Some(l) = &self.log {
+            l.write(text);
+        }
     }
 
     pub fn set_catalog(&self, models: Vec<ModelInfo>) {
@@ -297,10 +340,20 @@ impl ModelPool {
         }
     }
 
-    /// 待っている頼み：(モデル, 理由, 待った秒数)。先に来た順
-    pub fn queued(&self) -> Vec<(String, Reason, f64)> {
+    /// 待っている頼みと、待った秒数。先に来た順
+    pub fn queued(&self) -> Vec<(QueuedLoad, f64)> {
         let now = uptime();
-        self.state.lock().queue.iter().map(|q| (q.model.clone(), q.reason, now - q.since)).collect()
+        self.state.lock().queue.iter().map(|q| (q.clone(), now - q.since)).collect()
+    }
+
+    /// 最後に降ろしたときのこと
+    pub fn last_unload(&self) -> Option<LastUnload> {
+        self.state.lock().last_unload.clone()
+    }
+
+    /// PC を守るために降ろしたあと、ほかのアプリの頼みで読み込めるようになるまでの秒数（過ぎていれば 0）
+    pub fn cooldown_left(&self) -> f64 {
+        (self.state.lock().cooldown_until - uptime()).max(0.0)
     }
 
     /// このモデルを待っている頼みの、列の中の位置（1 から）と理由。並んでいなければ None
@@ -325,13 +378,23 @@ impl ModelPool {
     /// ほかのアプリの頼み（from_app）はキューに並び、断らずに順番が来るまで待つ：ほかのアプリが読み込んだモデルは、
     /// 使われずに「使っていないモデルを降ろす」時間（policy.app_keep_seconds）がたつまで降ろさない。保護・空きメモリで止まっているときも待つ
     pub async fn load(self: &Arc<Self>, name: &str, from_app: bool, owner: Option<&str>) -> Result<(), APIError> {
+        let mut trace = LoadTrace { pool: &**self, name, started: uptime(), done: false };
+        let result = self.load_in_turn(name, from_app, owner).await;
+        trace.done = true;
+        if let Err(e) = &result {
+            self.log(&model_log::failed(name, uptime() - trace.started, &format!("{} {}", e.status, e.message)));
+        }
+        result
+    }
+
+    async fn load_in_turn(self: &Arc<Self>, name: &str, from_app: bool, owner: Option<&str>) -> Result<(), APIError> {
         let info = self.state.lock().catalog.iter().find(|m| m.name == name).cloned().ok_or_else(|| APIError::new(404, format!("model '{name}' was not found")))?;
         let started = uptime();
         let entry = {
             let mut s = self.state.lock();
             s.next_ticket += 1;
             let id = s.next_ticket;
-            s.queue.push(QueuedLoad { id, model: name.to_string(), reason: Reason::Queued, since: started });
+            s.queue.push(QueuedLoad { id, model: name.to_string(), reason: Reason::Queued, since: started, need_gb: None, free_gb: None, noted: None });
             QueueEntry { pool: &**self, id }
         };
         // 読み込みは 1 つずつ（同時に読むとメモリが一度に増える）。待つ間は順番を手放し、アプリの画面からの読み込みを止めない
@@ -346,7 +409,7 @@ impl ModelPool {
             if cooldown {
                 match queue::blocked(Reason::Protection, APIError::new(503, "models were just unloaded to protect this PC"), true, uptime() - started) {
                     Step::Wait(r, secs) => {
-                        entry.note(r);
+                        entry.note(r, None, None);
                         turn = None;
                         tokio::time::sleep(Duration::from_secs_f64(secs)).await;
                         continue;
@@ -390,7 +453,7 @@ impl ModelPool {
                 Step::Fail(e) if e.status == 400 => return Err(APIError::new(400, format!("the model '{name}' is too large for the memory limit"))),
                 Step::Fail(e) => return Err(e),
                 Step::Wait(r, secs) => {
-                    entry.note(r);
+                    entry.note(r, None, None);
                     turn = None;
                     tokio::time::sleep(Duration::from_secs_f64(secs)).await;
                 }
@@ -401,12 +464,12 @@ impl ModelPool {
                         evict.iter().filter_map(|e| s.slots.get(e)).map(|sl| sched::cost(sl.info.gb)).sum()
                     };
                     for e in &evict {
-                        self.unload(e).await;
+                        self.unload(e, UnloadReason::Replaced, &format!("for={name}")).await;
                     }
                     if let Some(why) = (p.blocker)() {
                         match queue::blocked(Reason::Protection, APIError::new(503, why).with_code(APIError::MEMORY_LOW).retry(60), from_app, uptime() - started) {
                             Step::Wait(r, secs) => {
-                                entry.note(r);
+                                entry.note(r, None, None);
                                 turn = None;
                                 tokio::time::sleep(Duration::from_secs_f64(secs)).await;
                                 continue;
@@ -431,7 +494,7 @@ impl ModelPool {
                                 let low = APIError::new(503, (p.low_memory)(need, free + freed)).with_code(APIError::MEMORY_LOW).retry(60);
                                 match queue::blocked(Reason::Memory, low, from_app, uptime() - started) {
                                     Step::Wait(r, secs) => {
-                                        entry.note(r);
+                                        entry.note(r, Some(need), Some(free + freed));
                                         turn = None;
                                         tokio::time::sleep(Duration::from_secs_f64(secs)).await;
                                         continue;
@@ -442,7 +505,8 @@ impl ModelPool {
                             }
                         }
                     }
-                    entry.note(Reason::Queued);
+                    entry.note(Reason::Queued, None, None);
+                    let (waited, began) = (uptime() - started, uptime());
                     let cancel = Arc::new(AtomicBool::new(false));
                     {
                         let mut s = self.state.lock();
@@ -463,7 +527,7 @@ impl ModelPool {
                         let idle: Vec<String> = self.state.lock().slots.iter().filter(|(n, sl)| n.as_str() != name && sl.engine.is_some() && !sl.busy()).map(|(n, _)| n.clone()).collect();
                         if !idle.is_empty() {
                             for o in &idle {
-                                self.unload(o).await;
+                                self.unload(o, UnloadReason::Replaced, &format!("for={name}")).await;
                             }
                             tokio::time::sleep(Duration::from_millis(500)).await;
                             let n_ctx = self.context_limit(name, TaskKind::Work) + MAX_OUTPUT / 2;
@@ -494,6 +558,7 @@ impl ModelPool {
                             if let Some(sl) = self.state.lock().slots.get_mut(name) {
                                 sl.engine = Some(engine);
                             }
+                            self.log(&model_log::loaded(name, waited, uptime() - began, (p.available)()));
                             return Ok(());
                         }
                         Err(e) => {
@@ -507,32 +572,42 @@ impl ModelPool {
     }
 
     /// 降ろす。生成中なら取り消して、終わるのを待つ。読み込み中ならやめさせる
-    pub async fn unload(&self, name: &str) {
-        let slot = self.state.lock().slots.remove(name);
-        if let Some(sl) = slot {
-            sl.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(e) = sl.engine {
-                e.close().await;
-            }
-        }
+    pub async fn unload(&self, name: &str, reason: UnloadReason, detail: &str) {
+        self.unload_each(vec![name.to_string()], reason, detail).await;
     }
 
     pub async fn unload_all(&self) {
         let names: Vec<String> = self.state.lock().slots.keys().cloned().collect();
-        for n in names {
-            self.unload(&n).await;
-        }
+        self.unload_each(names, UnloadReason::Requested, "").await;
     }
 
     /// PC を守るために降ろす（None ならすべて）。しばらくは、ほかのアプリの頼みで読み込み直さない
-    pub async fn unload_for_protection(&self, names: Option<Vec<String>>) {
+    pub async fn unload_for_protection(&self, names: Option<Vec<String>>, reason: UnloadReason, detail: &str) {
         let names = {
             let mut s = self.state.lock();
             s.cooldown_until = uptime() + COOLDOWN_SECONDS;
             names.unwrap_or_else(|| s.slots.keys().cloned().collect())
         };
+        self.unload_each(names, reason, detail).await;
+    }
+
+    async fn unload_each(&self, names: Vec<String>, reason: UnloadReason, detail: &str) {
+        let mut done = vec![];
         for n in names {
-            self.unload(&n).await;
+            let slot = self.state.lock().slots.remove(&n);
+            if let Some(sl) = slot {
+                sl.cancel.store(true, Ordering::SeqCst);
+                if let Some(e) = sl.engine {
+                    e.close().await;
+                }
+                done.push(n);
+            }
+        }
+        if !done.is_empty() {
+            done.sort();
+            let u = LastUnload { models: done, reason, detail: detail.to_string(), at: uptime() };
+            self.log(&model_log::unloaded(&u));
+            self.state.lock().last_unload = Some(u);
         }
     }
 }
