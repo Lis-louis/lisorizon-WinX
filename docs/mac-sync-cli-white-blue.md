@@ -197,3 +197,8 @@ Windows で足したもの（Mac でも見てほしいこと）：
 - **保護で止まった・再開した記録**：`models.log` に `pause reason=chip_hot chip_c=… free_gb=… swap_gb=…` と `resume paused_s=…` を書く。「よく止まる」と言われたときに、原因をたどれる。
 - **読み込み終えた直後に保護で止まっていたとき**：ほかのアプリの頼みなら、メモリのために降ろした直後と同じに扱う（5 分待つ・2 GB 上乗せ）。
 - Windows だけ：GPU のメモリが足りないとき、画像を読む部品（mmproj）で llama.cpp がアプリごと落ちていた。先に空きを確かめ、足りなければその部品だけ CPU で動かす。
+
+## 追記 5（2026-12-14、0.1.16）：CLI の登録と、更新の引き継ぎ
+
+- Windows だけ：PATH への登録をインストーラーからも行い、アンインストールで外す（`app/installer-hooks.nsh`、`--register-cli`・`--unregister-cli`）。失敗は画面と `logs/cli.log` に出す。
+- **Mac でも見てほしいこと**：取ってきた更新は、終了の操作をしたときにだけ入り、終了せずに PC を切ると忘れていた。`app-state.json` の `pendingUpdate` に覚え、次のサインイン時の起動（`--at-login`）で入れて開き直す。同じ版を試すのは 1 回だけ（`triedVersion`）。手で開いたときは待たせず、これまでどおり終了時か「今すぐ」で入れる。

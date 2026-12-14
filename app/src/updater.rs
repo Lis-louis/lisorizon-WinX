@@ -21,8 +21,8 @@ fn quoted(p: &Path) -> String {
 }
 
 /// このアプリが終わるのを待ってから、インストーラーを窓なしで動かす PowerShell の文。
-/// 入れる場所はいまのアプリのフォルダ。`relaunch` なら入れたあとに開く。結果は updates\update.log に残す
-fn script(installer: &Path, exe: &Path, relaunch: bool, pid: u32) -> String {
+/// 入れる場所はいまのアプリのフォルダ。`relaunch` があれば、入れたあとにその引数で開く。結果は updates\update.log に残す
+fn script(installer: &Path, exe: &Path, relaunch: Option<&[&str]>, pid: u32) -> String {
     let dir = exe.parent().unwrap_or(Path::new("."));
     let name = installer.file_name().map(|n| n.to_string_lossy().replace('\'', "")).unwrap_or_default();
     let mut s = format!(
@@ -34,13 +34,16 @@ fn script(installer: &Path, exe: &Path, relaunch: bool, pid: u32) -> String {
         dest = quoted(Path::new(&format!("/D={}", dir.display()))),
         log = quoted(&folder().join("update.log")),
     );
-    if relaunch {
+    if let Some(args) = relaunch {
         s += &format!("; Start-Process -FilePath {}", quoted(exe));
+        if !args.is_empty() {
+            s += &format!(" -ArgumentList {}", args.iter().map(|a| quoted(Path::new(a))).collect::<Vec<_>>().join(","));
+        }
     }
     s
 }
 
-pub fn install_after_exit(installer: &Path, exe: &Path, relaunch: bool) -> std::io::Result<()> {
+pub fn install_after_exit(installer: &Path, exe: &Path, relaunch: Option<&[&str]>) -> std::io::Result<()> {
     let s = script(installer, exe, relaunch, std::process::id());
     let mut c = std::process::Command::new("powershell.exe");
     c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &s]);
@@ -72,10 +75,12 @@ mod tests {
 
     #[test]
     fn script_waits_installs_and_relaunches() {
-        let s = script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), true, 42);
+        let s = script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), Some(&[]), 42);
         assert!(s.starts_with("$ErrorActionPreference='SilentlyContinue'; Wait-Process -Id 42"));
         assert!(s.contains(r"Start-Process -FilePath 'C:\u\setup.exe' -ArgumentList '/S','/D=C:\app' -Wait -PassThru"));
         assert!(s.ends_with(r"; Start-Process -FilePath 'C:\app\lisorizon-winX.exe'"));
-        assert!(!script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), false, 42).contains("lisorizon-winX.exe'"));
+        assert!(!script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), None, 42).contains("lisorizon-winX.exe'"));
+        let hidden = script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), Some(&["--serve", "--hidden"]), 42);
+        assert!(hidden.ends_with(r"; Start-Process -FilePath 'C:\app\lisorizon-winX.exe' -ArgumentList '--serve','--hidden'"));
     }
 }

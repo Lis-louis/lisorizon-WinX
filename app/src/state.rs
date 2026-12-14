@@ -36,8 +36,8 @@ use uuid::Uuid;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// 終わったあとに入れるインストーラー（インストーラー、アプリ、開き直すか）
-pub static UPDATE_ON_EXIT: Mutex<Option<(PathBuf, PathBuf, bool)>> = Mutex::new(None);
+/// 終わったあとに入れるインストーラー（インストーラー、アプリ、開き直すならその引数）
+pub static UPDATE_ON_EXIT: Mutex<Option<(PathBuf, PathBuf, Option<&'static [&'static str]>)>> = Mutex::new(None);
 /// PC のメモリのこの割合以上を使うモデルは、1 つだけ動かす（最低限の保護。設定では変えない）
 pub const LARGE_SHARE: f64 = 0.4;
 
@@ -57,6 +57,12 @@ struct Shared {
 struct Memo {
     last_update_check: i64,
     notified_version: String,
+    /// 取ってきた新しい版。終了せずに PC を切っても、次の起動で忘れずに入れる
+    pending_update: Option<Release>,
+    /// サインイン時の起動で入れてみた版（失敗しても、起動のたびにくり返さない）
+    tried_version: String,
+    /// CLI を入れられなかったと画面で知らせた版（同じ版では一度だけ）
+    cli_error_version: String,
     /// 定期実行を前に動かした日（id → "YYYY-MM-DD"）
     schedule_runs: HashMap<String, String>,
 }
@@ -287,7 +293,21 @@ impl App {
             login::set(true); // アプリを動かしたときに場所を直す
         }
         if cli && installed && !paths::is_custom_home() && crate::cli_install::installed().is_none() {
-            crate::cli_install::install();
+            if let Err(e) = crate::cli_install::install() {
+                // memo を放してから ui を取る（ほかでは ui → memo の順に取る）
+                let first = {
+                    let mut m = self.memo.lock();
+                    let first = m.cli_error_version != VERSION;
+                    if first {
+                        m.cli_error_version = VERSION.into();
+                        m.save();
+                    }
+                    first
+                };
+                if first {
+                    self.ui.lock().error = Some(say(&format!("端末の lisorizon コマンドを入れられませんでした。{e}"), &format!("Couldn't install the lisorizon terminal command. {e}")));
+                }
+            }
         }
     }
 
@@ -595,6 +615,50 @@ impl App {
 
     // MARK: アップデート
 
+    /// 前に取ってきた新しい版を思い出す。サインイン時の起動なら、窓を出す前に入れて開き直す（true を返す）。
+    /// それ以外の起動では待たせず、終了したときか「今すぐ」で入れる
+    pub async fn restore_update(self: &Arc<Self>, at_login: bool) -> bool {
+        let Some(r) = self.memo.lock().pending_update.clone() else { return false };
+        if !updates::is_newer(&r.version, VERSION) {
+            // もう入っている
+            let mut m = self.memo.lock();
+            m.pending_update = None;
+            m.save();
+            return false;
+        }
+        let (Some(i), Some(exe)) = (r.installer.clone(), crate::updater::installed()) else { return false };
+        let found = tokio::task::spawn_blocking(move || updates::downloaded(&i, &crate::updater::folder())).await.ok().flatten();
+        let Some(path) = found else {
+            // 消えたり壊れたりしていれば、すぐに確かめ直す
+            let mut m = self.memo.lock();
+            m.pending_update = None;
+            m.last_update_check = 0;
+            m.save();
+            return false;
+        };
+        let auto = {
+            let mut ui = self.ui.lock();
+            ui.update = Some(r.clone());
+            ui.update_ready = Some(path.clone());
+            ui.config.general.auto_update
+        };
+        self.emit_state();
+        if !at_login || !auto {
+            return false;
+        }
+        {
+            let mut m = self.memo.lock();
+            if m.tried_version == r.version {
+                return false;
+            }
+            m.tried_version = r.version.clone();
+            m.save();
+        }
+        UPDATE_ON_EXIT.lock().replace((path, exe, Some(&["--serve", "--hidden", "--at-login"])));
+        crate::quit(&self.handle);
+        true
+    }
+
     pub async fn check_for_updates(self: &Arc<Self>, manual: bool) {
         {
             let mut ui = self.ui.lock();
@@ -677,7 +741,12 @@ impl App {
             let mut ui = self.ui.lock();
             ui.update_downloading = false;
             match &result {
-                Ok(path) => ui.update_ready = Some(path.clone()),
+                Ok(path) => {
+                    ui.update_ready = Some(path.clone());
+                    let mut m = self.memo.lock();
+                    m.pending_update = Some(r.clone());
+                    m.save();
+                }
                 Err(e) => {
                     eprintln!("update download failed: {e:#}");
                     // 取れなかったときは、ダウンロードのページを案内する
@@ -716,7 +785,7 @@ impl App {
     pub fn install_update_now(&self) {
         let Some(path) = self.ui.lock().update_ready.clone().filter(|p| p.is_file()) else { return };
         let Some(exe) = crate::updater::installed() else { return };
-        UPDATE_ON_EXIT.lock().replace((path, exe, true));
+        UPDATE_ON_EXIT.lock().replace((path, exe, Some(&[])));
         crate::quit(&self.handle);
     }
 

@@ -60,7 +60,7 @@ Work in progress.
 **Updates (automatic)**: once a day the app asks GitHub for the latest version (it sends only the app's name and version).
 When a new version is out, the app downloads its installer and checks it against the SHA-256 GitHub reports.
 When it's ready you'll get a Windows notification, and **it's installed silently when you quit the app**.
-"Restart to Update to …" at the bottom of the sidebar installs it now and reopens the app. Settings, conversations and models stay.
+"Restart to Update to …" at the bottom of the sidebar installs it now and reopens the app. If you shut down the PC without quitting, it's installed by the automatic start the next time you sign in. Settings, conversations and models stay.
 To stop automatic installs, turn off "Install new versions automatically" in Settings → General (you'll then only be notified, with a link to the download page).
 
 Uninstall: remove lisorizon-winX in **Settings → Apps → Installed apps**. Downloaded models, settings and conversations stay
@@ -142,7 +142,7 @@ Settings are saved in `%LOCALAPPDATA%\lisorizon-winX\config.json` and shared by 
 
 ## CLI
 
-The `lisorizon` command for terminals (PowerShell, Command Prompt, Windows Terminal) is set up by default: opening an app installed with the installer adds its `bin` folder to your PATH (open a new terminal to use it).
+The `lisorizon` command for terminals (PowerShell, Command Prompt, Windows Terminal) is set up by default: the installer adds the app's `bin` folder to your PATH (open a new terminal to use it). If that fails, the reason is shown in the app and in `%LOCALAPPDATA%\lisorizon-winX\logs\cli.log`.
 You can install or uninstall it in Settings → CLI; once uninstalled, it stays uninstalled.
 The AI runs through the app's API, so protection, memory limits and queueing all apply. If the app isn't running, it's started without a window.
 

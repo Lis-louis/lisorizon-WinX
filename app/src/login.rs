@@ -8,7 +8,7 @@ const NAME: &str = "lisorizon-winX";
 
 fn command() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
-    Some(format!("\"{}\" --serve --hidden", exe.display()))
+    Some(format!("\"{}\" --serve --hidden --at-login", exe.display()))
 }
 
 pub fn is_on() -> bool {
