@@ -98,6 +98,8 @@ struct State {
     clock: f64,
     next_ticket: u64,
     cooldown_until: f64,
+    /// メモリのために降ろした直後の、空きの上乗せ
+    margin: sched::PressureMargin,
     /// 読み込みの順番を待っている頼み（先に来た順）
     queue: Vec<QueuedLoad>,
     /// 最後に降ろしたときのこと（status で見せる）
@@ -478,7 +480,9 @@ impl ModelPool {
                             _ => {}
                         }
                     }
-                    let need = sched::cost(info.gb) + sched::RESERVE_GB;
+                    // ほかのアプリの頼みでは、メモリのために降ろした直後は、いつもより広い空きを待つ（載せてはすぐ降ろすのをくり返さない）
+                    let extra = if from_app { self.state.lock().margin.extra_gb(info.gb, uptime()) } else { 0.0 };
+                    let need = sched::cost(info.gb) + sched::RESERVE_GB + extra;
                     if let Some(mut free) = (p.available)() {
                         if need > free + freed {
                             // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む（1 つの頼みにつき 1 回だけ）
@@ -586,7 +590,10 @@ impl ModelPool {
         let names = {
             let mut s = self.state.lock();
             s.cooldown_until = uptime() + COOLDOWN_SECONDS;
-            names.unwrap_or_else(|| s.slots.keys().cloned().collect())
+            let names: Vec<String> = names.unwrap_or_else(|| s.slots.keys().cloned().collect());
+            let sizes: Vec<f64> = names.iter().filter_map(|n| s.slots.get(n)).map(|sl| sl.info.gb).collect();
+            s.margin.unloaded(&sizes, uptime());
+            names
         };
         self.unload_each(names, reason, detail).await;
     }

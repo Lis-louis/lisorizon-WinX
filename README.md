@@ -245,6 +245,7 @@ curl.exe http://127.0.0.1:8081/v1/chat/completions -H "Authorization: Bearer lsk
 Several apps can share lisorizon-winX. Requests wait in a queue and are answered when their turn comes instead of being turned away (for up to 30 minutes).
 
 - While the AI is paused to protect the PC, free memory is short, or another request is using the model, the request waits until things settle.
+- For 30 minutes after a model is unloaded because memory ran low, loading a model of the same size or larger waits for 2 GB more free memory than usual, so models aren't loaded only to be unloaded again.
 - A model another app loaded is not unloaded until it has gone unused for the “Unload unused models after” time, so models don't keep reloading. A model last used by the same API key is swapped right away.
 - For `stream: true` requests, a comment line `: lisorizon queue reason=… position=… waited=…` arrives every 10 seconds while waiting (OpenAI clients skip it). Use a long client timeout (30 minutes or more).
 - `queue` in `GET /api/v1/status` lists waiting requests: model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited. For `memory` it also shows how much is needed (`need_gb`) and free (`free_gb`).

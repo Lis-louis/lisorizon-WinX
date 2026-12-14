@@ -170,6 +170,32 @@ pub enum PoolPlan {
     TooSoon(f64),
 }
 
+/// メモリが足りなくて降ろした直後は、同じ大きさ以上のモデルを読み込むのに、いつもより広い空きを求める。
+/// 空きぎりぎりで載せると、ほかのアプリが押されて警告が出て、また降ろす。これをくり返すと SSD と時間のむだになる（2026-12-14）
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct PressureMargin {
+    /// 降ろした中でいちばん大きいモデル（GB）。これより小さいモデルには足さない
+    from_gb: f64,
+    until: f64,
+}
+
+impl PressureMargin {
+    /// 足す空き（GB）
+    pub const GB: f64 = 2.0;
+    /// 足しておく時間（秒）
+    pub const SECONDS: f64 = 1800.0;
+
+    /// メモリのために降ろした（sizes：降ろしたモデルの大きさ GB）
+    pub fn unloaded(&mut self, sizes: &[f64], now: f64) {
+        let Some(largest) = sizes.iter().copied().max_by(f64::total_cmp) else { return };
+        self.from_gb = if now < self.until { self.from_gb.min(largest) } else { largest };
+        self.until = now + Self::SECONDS;
+    }
+    pub fn extra_gb(&self, gb: f64, now: f64) -> f64 {
+        if now < self.until && gb >= self.from_gb { Self::GB } else { 0.0 }
+    }
+}
+
 /// モデルの重みに加えて、計算の作業に要るメモリの見込み
 pub const OVERHEAD: f64 = 1.15;
 /// 読み込んだあとも、ほかのアプリのために空けておくメモリ（GB）
@@ -370,6 +396,21 @@ mod tests {
     }
 
     // キュー：ほかのアプリの頼みは断らずに待つ。ほかのアプリのモデルは、使われずに降りる時間がたつまで降ろさない
+    /// 載せてはすぐ降ろすのをくり返さない（Mac 版と同じ）
+    #[test]
+    fn needs_more_room_after_a_pressure_unload() {
+        let mut m = PressureMargin::default();
+        assert_eq!(m.extra_gb(11.2, 0.0), 0.0);
+        m.unloaded(&[11.2, 0.4], 100.0);
+        assert_eq!((m.extra_gb(11.2, 401.0), m.extra_gb(15.0, 401.0)), (2.0, 2.0));
+        assert_eq!(m.extra_gb(4.8, 401.0), 0.0); // 小さいモデルは今までどおり
+        assert_eq!(m.extra_gb(11.2, 100.0 + PressureMargin::SECONDS), 0.0); // 30 分たてば戻る
+        m.unloaded(&[4.8], 1000.0);
+        assert_eq!((m.extra_gb(4.8, 1001.0), m.extra_gb(0.4, 1001.0)), (2.0, 0.0));
+        m.unloaded(&[], 2700.0);
+        assert_eq!(m.extra_gb(11.2, 2801.0), 0.0); // 何も降ろしていなければ延びない
+    }
+
     #[test]
     fn queue_waits_instead_of_refusing() {
         use super::queue::{self, Reason, Step};

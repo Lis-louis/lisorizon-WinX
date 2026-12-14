@@ -42,11 +42,12 @@
   - 画面のスイッチは設定（`config.json`）を変え、`config_changed` がレジストリに写す。`set_open_at_login` は無くした
 - `app/src/cli_install.rs`：利用者の PATH が**読めないときは何も書かない**（前は空とみなして書くので、PATH を消すおそれがあった）
 - `crates/core/src/model_log.rs`：`logs\models.log` に、読み込み・待ち・降ろしの理由を残す
+- `crates/core/src/scheduling.rs` の `PressureMargin`：メモリのために降ろしたあと 30 分は、同じ大きさ以上のモデルに 2 GB 広い空きを求める（ほかのアプリの頼みだけ）
 - `/api/v1/status`：`queue` に `need_gb`・`free_gb`、ほかに `last_unload`・`cooldown_s`
 
 ## Mac で確かめたこと
 
-- `cargo test -p lisorizon-core --lib`：80 通過。落ちた 1 件は前と同じ（Windows のパスを使う試験）
+- `cargo test -p lisorizon-core --lib`：81 通過。落ちた 1 件は前と同じ（Windows のパスを使う試験）
 - llama.cpp と C の部品を空に差し替えた写しで、`cargo check --target x86_64-pc-windows-msvc`：engine・app・cli ともエラーなし（型だけ。動かしてはいない）
 
 ## Windows で確かめること（リリースの前に必ず）
