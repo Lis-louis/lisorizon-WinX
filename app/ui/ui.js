@@ -41,10 +41,22 @@ function icon(name, cls) {
   const ns = 'http://www.w3.org/2000/svg';
   const s = document.createElementNS(ns, 'svg');
   s.setAttribute('class', 'i' + (cls ? ' ' + cls : ''));
+  s.setAttribute('aria-hidden', 'true'); // 飾り。読み上げるのはボタンの文か title
   const u = document.createElementNS(ns, 'use');
   u.setAttribute('href', '#i-' + name);
   s.append(u);
   return s;
+}
+/** ボタンでない行を、キーボード（Tab・Enter・スペース）でも押せるようにする */
+function pressable(el, role = 'button') {
+  el.setAttribute('role', role);
+  el.tabIndex = 0;
+  el.addEventListener('keydown', (e) => {
+    if (e.target !== el || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    el.click();
+  });
+  return el;
 }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const fmtTokens = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
@@ -56,7 +68,10 @@ let openPop = null;
 
 function closePop() {
   if (openPop) {
-    openPop.el.remove();
+    const { el, back } = openPop;
+    const inside = el.contains(document.activeElement);
+    el.remove();
+    if (inside && back && back.isConnected) back.focus(); // 開く前にいた所へ戻す
     document.removeEventListener('mousedown', openPop.away, true);
     document.removeEventListener('keydown', openPop.key, true);
     openPop = null;
@@ -66,6 +81,7 @@ function closePop() {
 /** anchor のそばに出す。外を押すか Esc で閉じる */
 function popover(anchor, content, place = 'below') {
   closePop();
+  const back = document.activeElement;
   const el = h('div.pop', content);
   layer.append(el);
   const r = anchor.getBoundingClientRect();
@@ -87,7 +103,7 @@ function popover(anchor, content, place = 'below') {
   };
   document.addEventListener('mousedown', away, true);
   document.addEventListener('keydown', key, true);
-  openPop = { el, away, key, anchor };
+  openPop = { el, away, key, anchor, back };
   return el;
 }
 
@@ -96,7 +112,7 @@ function popover(anchor, content, place = 'below') {
  */
 function menu(anchor, items, place) {
   if (openPop && openPop.anchor === anchor) return closePop();
-  const el = h('div.menu');
+  const el = h('div.menu', { role: 'menu' });
   for (const it of items) {
     if (!it) continue;
     if (it === '-') {
@@ -108,6 +124,10 @@ function menu(anchor, items, place) {
       continue;
     }
     const row = h('div.item' + (it.off ? '.off' : '') + (it.danger ? '.danger' : ''), h('span.mark', it.on ? '✓' : ''), it.icon ? icon(it.icon) : null, h('span', it.label));
+    row.setAttribute('role', it.on === undefined ? 'menuitem' : 'menuitemcheckbox');
+    if (it.on !== undefined) row.setAttribute('aria-checked', String(!!it.on));
+    if (it.off) row.setAttribute('aria-disabled', 'true');
+    else row.tabIndex = -1;
     if (!it.off)
       row.addEventListener('click', () => {
         closePop();
@@ -115,8 +135,30 @@ function menu(anchor, items, place) {
       });
     el.append(row);
   }
+  // 上下・Home・End で選び、Enter かスペースで決める
+  el.addEventListener('keydown', (e) => {
+    const rows = [...el.querySelectorAll('.item:not(.off)')];
+    const at = rows.indexOf(document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at < 0 ? rows.length - 1 : at - 1, Home: 0, End: rows.length - 1 }[e.key];
+    if (to !== undefined && rows.length) {
+      e.preventDefault();
+      rows[(to + rows.length) % rows.length].focus();
+    } else if ((e.key === 'Enter' || e.key === ' ') && at >= 0) {
+      e.preventDefault();
+      rows[at].click();
+    } else if (e.key === 'Tab') closePop();
+  });
   popover(anchor, el, place);
+  el.tabIndex = -1;
+  el.style.outline = 'none';
+  // キーボードで開いたときは最初の項目から。マウスのときは色を付けずに、矢印キーだけ受け取れるようにする
+  const first = el.querySelector('.item:not(.off)');
+  (byKeyboard && first ? first : el).focus();
 }
+
+let byKeyboard = false;
+document.addEventListener('keydown', () => (byKeyboard = true), true);
+document.addEventListener('mousedown', () => (byKeyboard = false), true);
 
 /** 右クリックのメニュー（場所に出す） */
 function contextMenu(e, items) {
@@ -130,18 +172,40 @@ function contextMenu(e, items) {
 /** シート（真ん中に出す大きな窓）。閉じる関数を返す */
 function sheet(content, { onClose, dismissable = true } = {}) {
   closePop();
+  const back = document.activeElement;
   const scrim = h('div.scrim');
   scrim.append(content);
   layer.append(scrim);
+  content.setAttribute('role', 'dialog');
+  content.setAttribute('aria-modal', 'true');
+  const head = content.querySelector('h1, h2, h3');
+  if (head) content.setAttribute('aria-label', head.textContent);
+  content.tabIndex = -1;
+  content.style.outline = 'none';
+  content.focus();
   const close = () => {
     scrim.remove();
     document.removeEventListener('keydown', key, true);
+    if (back && back.isConnected) back.focus(); // 開く前にいた所へ戻す
     onClose && onClose();
   };
   const key = (e) => {
     if (e.key === 'Escape' && dismissable && !openPop && scrim === layer.lastElementChild) {
       e.preventDefault();
       close();
+    }
+    // Tab で窓の外（後ろの画面）へ出ない
+    if (e.key === 'Tab' && !openPop && scrim === layer.lastElementChild) {
+      const all = [...content.querySelectorAll('button, input, select, textarea, a[href], [tabindex="0"]')].filter((x) => !x.disabled && x.getClientRects().length);
+      if (!all.length) return;
+      const at = document.activeElement, first = all[0], last = all[all.length - 1];
+      if (e.shiftKey ? at === first || at === content : at === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (!content.contains(at)) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   };
   document.addEventListener('keydown', key, true);
@@ -178,7 +242,8 @@ function alertBox(title, message, buttons, extra) {
   });
   const def = box.querySelector('.primary');
   box.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing && def && !e.target.matches('textarea')) {
+    // ボタンの上の Enter は、そのボタンを押す（「やめる」を選んでいるのに主なボタンが押されないように）
+    if (e.key === 'Enter' && !e.isComposing && def && !e.target.matches('textarea, button')) {
       e.preventDefault();
       def.click();
     }
@@ -199,7 +264,11 @@ function select(value, options, onchange, disabled) {
   return s;
 }
 function line(label, ...right) {
-  return h('div.line', h('div.lbl', label), ...right);
+  const el = h('div.line', h('div.lbl', label), ...right);
+  // スイッチ・選ぶ欄・入力欄に、左の見出しを読み上げの名前として付ける
+  const name = el.firstChild.textContent;
+  if (name) for (const x of el.querySelectorAll('input, select, textarea, .stepper')) if (!x.hasAttribute('aria-label')) x.setAttribute('aria-label', name);
+  return el;
 }
 function note(text) {
   return h('div.caption.note', text);
@@ -209,7 +278,9 @@ function section(title, rows, footNote) {
 }
 function stepper(value, min, max, step, onchange) {
   const set = (v) => onchange(Math.max(min, Math.min(max, v)));
-  return h('span.stepper', h('button', { onclick: () => set(value - step), disabled: value <= min }, '−'), h('button', { onclick: () => set(value + step), disabled: value >= max }, '+'));
+  return h('span.stepper', { role: 'group' },
+    h('button', { 'aria-label': L('減らす', 'Decrease'), onclick: () => set(value - step), disabled: value <= min }, '−'),
+    h('button', { 'aria-label': L('増やす', 'Increase'), onclick: () => set(value + step), disabled: value >= max }, '+'));
 }
 
 // MARK: Markdown（安全に：まず HTML を逃がしてから、よく使う書き方だけを形にする）
