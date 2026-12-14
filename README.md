@@ -185,7 +185,7 @@ lisorizon help                         # everything
 When a model needs more memory than is free, lisorizon closes unused programs first and then loads it (Settings › Memory).
 
 - **Allowed to close**: items on this list are closed automatically and on API requests (asked to close their windows, then force-quit if they do not stop). They are matched by executable path or a pid file
-- **Unused apps**: only if you turn it on, apps you have not used for a while are asked to close their windows (they ask about unsaved documents)
+- **Unused apps**: only if you turn it on, apps are asked to close their windows, longest unused first (they ask about unsaved documents). Apps working in the background, such as playing audio or exporting, are left alone
 - **Other apps**: only when you press Close in the list in Settings
 - **Never closed**: Windows components (the Windows folder and Store apps), the app in front, other users' or service processes, lisorizon itself, and the never-close list (terminal and editor apps are on it from the start)
 

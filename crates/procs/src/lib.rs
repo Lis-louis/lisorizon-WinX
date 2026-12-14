@@ -25,13 +25,17 @@ mod imp {
     use super::ProcInfo;
     use std::collections::HashSet;
     use std::ffi::c_void;
-    use windows::core::{BOOL, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
+    use windows::core::{Interface, BOOL, PWSTR};
+    use windows::Win32::Media::Audio::{
+        eMultimedia, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, WPARAM};
     use windows::Win32::Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
+        GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -149,6 +153,45 @@ mod imp {
         out
     }
 
+    /// 使った CPU の時間（秒）
+    pub fn cpu_seconds(pid: u32) -> Option<f64> {
+        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let (mut a, mut b, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe { GetProcessTimes(h.0, &mut a, &mut b, &mut kernel, &mut user) }.ok()?;
+        let seconds = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 1e7;
+        Some(seconds(kernel) + seconds(user))
+    }
+
+    /// いま音を出しているもの（音楽・動画・通話）。読めなければ空
+    pub fn playing_pids() -> Vec<u32> {
+        unsafe fn read() -> windows::core::Result<Vec<u32>> {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let manager: IAudioSessionManager2 = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)?;
+            let sessions = manager.GetSessionEnumerator()?;
+            let mut out = vec![];
+            for i in 0..sessions.GetCount()? {
+                let Ok(c) = sessions.GetSession(i) else { continue };
+                if c.GetState() == Ok(AudioSessionStateActive) {
+                    if let Ok(pid) = c.cast::<IAudioSessionControl2>().and_then(|c| c.GetProcessId()) {
+                        out.push(pid);
+                    }
+                }
+            }
+            Ok(out)
+        }
+        // COM の用意はスレッドごとに要るので、専用のスレッドで読む
+        std::thread::spawn(|| unsafe {
+            if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                return vec![];
+            }
+            let found = read().unwrap_or_default();
+            CoUninitialize();
+            found
+        })
+        .join()
+        .unwrap_or_default()
+    }
+
     pub fn foreground_pid() -> Option<u32> {
         unsafe {
             let hwnd = GetForegroundWindow();
@@ -204,6 +247,12 @@ mod imp {
     pub fn path(_pid: u32) -> Option<String> {
         None
     }
+    pub fn cpu_seconds(_pid: u32) -> Option<f64> {
+        None
+    }
+    pub fn playing_pids() -> Vec<u32> {
+        vec![]
+    }
     pub fn foreground_pid() -> Option<u32> {
         None
     }
@@ -218,7 +267,7 @@ mod imp {
     }
 }
 
-pub use imp::{ask_to_close, foreground_pid, is_running, list, path, terminate};
+pub use imp::{cpu_seconds, playing_pids, ask_to_close, foreground_pid, is_running, list, path, terminate};
 
 /// pid ファイルに書かれた番号（読めなければ None）
 pub fn pid_from_file(file: &str) -> Option<u32> {

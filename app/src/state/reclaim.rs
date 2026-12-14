@@ -29,9 +29,21 @@ fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
+/// 裏で働いているもの：音を出しているもの ＋ 1 秒のあいだに CPU を 1 つの 20% 以上使ったもの
+async fn working_pids() -> HashSet<u32> {
+    let times = || -> HashMap<u32, f64> {
+        lisorizon_procs::list().into_iter().filter(|p| p.owned_by_user).filter_map(|p| lisorizon_procs::cpu_seconds(p.pid).map(|t| (p.pid, t))).collect()
+    };
+    let (before, start) = (times(), Instant::now());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (after, took) = (times(), start.elapsed().as_secs_f64().max(0.5));
+    let busy = after.into_iter().filter(|(pid, t)| before.get(pid).is_some_and(|b| (t - b) / took >= 0.2)).map(|(pid, _)| pid);
+    busy.chain(lisorizon_procs::playing_pids()).collect()
+}
+
 impl App {
     /// いま動いているものの様子（前に出ているか・使っていない時間を足す）
-    fn reclaim_snapshot(&self) -> (Vec<Process>, HashMap<String, u32>) {
+    fn reclaim_snapshot(&self, working: &HashSet<u32>) -> (Vec<Process>, HashMap<String, u32>) {
         let (settings, active) = {
             let ui = self.ui.lock();
             (ui.config.memory.normalized(), ui.app_active_at.clone())
@@ -58,6 +70,7 @@ impl App {
                     is_app: p.has_window,
                     is_frontmost: frontmost,
                     idle_seconds: idle,
+                    is_working: working.contains(&p.pid),
                 }
             })
             .collect();
@@ -70,15 +83,16 @@ impl App {
         (list, files)
     }
 
-    fn reclaim_list(&self) -> (Vec<Process>, Vec<Candidate>) {
-        let (list, files) = self.reclaim_snapshot();
+    /// working：裏で働いているもの（調べるのに 1 秒かかるので、自動で閉じるときだけ渡す）
+    fn reclaim_list(&self, working: &HashSet<u32>) -> (Vec<Process>, Vec<Candidate>) {
+        let (list, files) = self.reclaim_snapshot(working);
         let settings = self.ui.lock().config.memory.clone();
         let candidates = memory_reclaim::candidates(&list, &settings, std::process::id(), &files);
         (list, candidates)
     }
 
     pub fn refresh_reclaim(&self) {
-        let (_, candidates) = self.reclaim_list();
+        let (_, candidates) = self.reclaim_list(&lisorizon_procs::playing_pids().into_iter().collect());
         self.ui.lock().reclaim_candidates = candidates;
     }
 
@@ -89,7 +103,8 @@ impl App {
             ui.reclaim_asked.retain(|_, at| at.elapsed() < Duration::from_secs(600));
             ui.reclaim_asked.keys().copied().collect()
         };
-        let (list, candidates) = self.reclaim_list();
+        let working = if only_registered { HashSet::new() } else { working_pids().await };
+        let (list, candidates) = self.reclaim_list(&working);
         let settings = {
             let mut ui = self.ui.lock();
             ui.reclaim_candidates = candidates.clone();
@@ -151,7 +166,7 @@ impl App {
     /// 画面の「閉じる」
     pub fn close_by_hand(self: &Arc<Self>, pid: u32) {
         // 画面に出したあとで、守るものに変わっていないか確かめる
-        let (list, candidates) = self.reclaim_list();
+        let (list, candidates) = self.reclaim_list(&lisorizon_procs::playing_pids().into_iter().collect());
         let Some(c) = candidates.into_iter().find(|c| c.pid == pid) else { return };
         let path = list.iter().find(|p| p.pid == pid).map(|p| p.path.clone()).unwrap_or_default();
         if !self.close(&c, &path) {
@@ -167,7 +182,7 @@ impl App {
 
     /// 閉じてよい一覧に入れる（実行ファイルの場所で見分ける）
     pub fn allow_closing(self: &Arc<Self>, pid: u32) {
-        let (list, candidates) = self.reclaim_list();
+        let (list, candidates) = self.reclaim_list(&lisorizon_procs::playing_pids().into_iter().collect());
         let (Some(p), Some(c)) = (list.iter().find(|p| p.pid == pid), candidates.iter().find(|c| c.pid == pid)) else { return };
         let rule = Rule { name: c.name.clone(), process: Some(p.path.clone()), ..Default::default() };
         let mut config = self.ui.lock().config.clone();
@@ -180,7 +195,7 @@ impl App {
 
     /// 閉じない一覧に入れる（実行ファイルの名前）
     pub fn never_close(self: &Arc<Self>, pid: u32) {
-        let (list, _) = self.reclaim_list();
+        let (list, _) = self.reclaim_list(&lisorizon_procs::playing_pids().into_iter().collect());
         let Some(p) = list.iter().find(|p| p.pid == pid) else { return };
         let mut config = self.ui.lock().config.clone();
         if !config.memory.protected.contains(&p.name) {
@@ -204,7 +219,7 @@ impl App {
     }
 
     pub fn memory_json(&self) -> Value {
-        let (_, candidates) = self.reclaim_list();
+        let (_, candidates) = self.reclaim_list(&lisorizon_procs::playing_pids().into_iter().collect());
         let (auto, log) = {
             let mut ui = self.ui.lock();
             ui.reclaim_candidates = candidates.clone();
