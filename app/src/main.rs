@@ -68,6 +68,7 @@ pub fn quit(h: &AppHandle) {
         app.shutdown().await;
         state::remove_running();
         if let Some((installer, exe, relaunch)) = pending {
+            app.note_update_attempt();
             if let Err(e) = updater::install_after_exit(&installer, &exe, relaunch) {
                 eprintln!("couldn't start the update: {e}");
             }
@@ -110,6 +111,7 @@ fn main() {
             tray::create(&handle)?;
             let (serve, load, at_login) = (args.serve, args.load_model.clone(), args.at_login);
             tauri::async_runtime::spawn(async move {
+                state.report_failed_update();
                 // 前に取ってきた新しい版を、サインイン時の起動ならここで入れて開き直す
                 if !state.restore_update(at_login).await {
                     state.launch(serve, load).await

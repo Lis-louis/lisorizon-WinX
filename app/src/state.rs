@@ -61,6 +61,9 @@ struct Memo {
     pending_update: Option<Release>,
     /// サインイン時の起動で入れてみた版（失敗しても、起動のたびにくり返さない）
     tried_version: String,
+    /// 終了するときに入れ始めた版と時刻。次の起動でまだ古い版なら、失敗を知らせる
+    attempted_version: String,
+    attempted_at: i64,
     /// CLI を入れられなかったと画面で知らせた版（同じ版では一度だけ）
     cli_error_version: String,
     /// 定期実行を前に動かした日（id → "YYYY-MM-DD"）
@@ -614,6 +617,42 @@ impl App {
     }
 
     // MARK: アップデート
+
+    /// これから新しい版を入れることを覚えておく
+    pub fn note_update_attempt(&self) {
+        let Some(v) = self.ui.lock().update.as_ref().map(|r| r.version.clone()) else { return };
+        let mut m = self.memo.lock();
+        m.attempted_version = v;
+        m.attempted_at = chrono::Utc::now().timestamp();
+        m.save();
+    }
+
+    /// 前に入れ始めた新しい版が入っていなければ、理由を画面に出す（一度だけ）
+    pub fn report_failed_update(&self) {
+        let message = {
+            let mut m = self.memo.lock();
+            if m.attempted_version.is_empty() {
+                return;
+            }
+            let failed = if updates::is_newer(&m.attempted_version, VERSION) {
+                let o = crate::updater::last_outcome(&m.attempted_version);
+                // まだ入れている途中かもしれないので、次の起動で確かめる
+                if o == crate::updater::Outcome::Missing && chrono::Utc::now().timestamp() - m.attempted_at < 180 {
+                    return;
+                }
+                Some(crate::updater::failure_message(&m.attempted_version, &o))
+            } else {
+                None
+            };
+            m.attempted_version.clear();
+            m.save();
+            failed
+        };
+        if let Some(e) = message {
+            self.ui.lock().error = Some(e);
+            self.emit_state();
+        }
+    }
 
     /// 前に取ってきた新しい版を思い出す。サインイン時の起動なら、窓を出す前に入れて開き直す（true を返す）。
     /// それ以外の起動では待たせず、終了したときか「今すぐ」で入れる
