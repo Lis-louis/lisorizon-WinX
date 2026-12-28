@@ -94,9 +94,9 @@ impl Style {
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
     }
-    /// 合言葉が文に無ければ、頭に足す
+    /// 合言葉が文に無ければ、頭に足す（Mac 版が学習のときに使う形と同じにする）
     pub fn prompt(&self, p: &str) -> String {
-        if p.to_lowercase().contains(&self.trigger.to_lowercase()) { p.into() } else { format!("{}, {p}", self.trigger) }
+        if p.to_lowercase().contains(&self.trigger.to_lowercase()) { p.into() } else { format!("{} style, {p}", self.trigger) }
     }
 }
 
@@ -670,13 +670,13 @@ mod tests {
         put("c", r#"{"name":"悪い","trigger":"a b","model":"m"}"#, true);
         let all = Style::all(d.path());
         assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["切り絵"]);
-        assert_eq!((all[0].prompt("a cat"), all[0].prompt("a cat, Kirie01")), ("kirie01, a cat".into(), "a cat, Kirie01".into()));
+        assert_eq!((all[0].prompt("a cat"), all[0].prompt("a cat, Kirie01")), ("kirie01 style, a cat".into(), "a cat, Kirie01".into()));
 
         let r = ImageRequest::from_json(r#"{"prompt":"a cat","style":"切り絵","style_strength":0.8}"#.as_bytes()).unwrap();
         assert_eq!((r.style.as_deref(), r.style_strength), (Some("切り絵"), 0.8));
         let m = MODELS.iter().find(|m| m.kind == MediaKind::Image).unwrap();
         let o = m.image_job(d.path(), &r, 1, d.path(), "n", None, Some(&all[0]));
-        assert_eq!((o["prompt"].as_str(), o["styles"][0]["scale"].as_f64()), (Some("kirie01, a cat"), Some(0.8)));
+        assert_eq!((o["prompt"].as_str(), o["styles"][0]["scale"].as_f64()), (Some("kirie01 style, a cat"), Some(0.8)));
         assert!(m.image_job(d.path(), &r, 1, d.path(), "n", None, None).get("styles").is_none());
         for b in [r#""style":3"#, r#""style":"""#, r#""style_strength":3"#, r#""style_strength":"x""#] {
             assert_eq!(ImageRequest::from_json(format!("{{\"prompt\":\"a\",{b}}}").as_bytes()).unwrap_err().status, 400, "{b}");
