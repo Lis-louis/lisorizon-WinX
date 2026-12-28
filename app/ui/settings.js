@@ -216,6 +216,7 @@ const TABS = [
   ['models', 'cube', () => L('モデル', 'Models')],
   ['memory', 'box', () => L('メモリ', 'Memory')],
   ['chat', 'chats', () => L('会話', 'Chat')],
+  ['library', 'stack', () => L('資料', 'Library')],
   ['agent', 'wrench', () => L('エージェント', 'Agent')],
   ['skills', 'book', () => L('スキル', 'Skills')],
   ['schedule', 'clock', () => L('定期実行', 'Schedules')],
@@ -255,7 +256,7 @@ function openSettings() {
   sheetRender = () => {
     // 打っている途中の入力は描き直さない
     if (box.contains(document.activeElement) && document.activeElement.matches('input[type=text], input[type=password], input[type=number], textarea')) return;
-    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.skills, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
+    const k = JSON.stringify([tab, S.config, S.reclaim, S.keys, S.memoryItems, S.mcpProblems, S.skills, S.serverOn, S.limits, S.chatModel, S.update, S.checkingUpdate, S.updateReady, S.updateDownloading, tab === 'library' && [S.library, S.download], S.models.map((m) => m.name), S.loaded.map((m) => m.name), cliState]);
     if (k !== key) {
       key = k;
       draw();
@@ -266,6 +267,36 @@ function openSettings() {
 }
 
 const PANES = {
+  library() {
+    const lib = S.library, folders = S.config.library.folders, d = S.download, sum = lib.summary;
+    return [
+      lib.ready ? null : section(L('準備', 'Set up'), [
+        note(L('資料を探すために、小さな埋め込みのモデル（0.6 GB）を使います。計算はこの PC の中だけで行います。', 'Searching your documents uses a small embedding model (0.6 GB). Everything runs on this PC.')),
+        line(d ? d.model : '', d ? h('span.val.digits', Math.round(d.progress * 100) + '%') : h('button.btn.primary', { onclick: () => invoke('start_download', { repo: lib.suggested }) }, L('モデルをダウンロード', 'Download Model'))),
+      ]),
+      section(L('資料のフォルダ', 'Document folders'), [
+        ...folders.map((f) => line(h('span', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, icon('folder'), tilde(f)),
+          h('button.link-btn', { title: L('外す', 'Remove'), onclick: () => setConfig((c) => (c.library.folders = c.library.folders.filter((x) => x !== f))) }, icon('minus')))),
+        line('', h('button.btn', { onclick: async () => {
+          const f = await chooseFolder(L('会話で答えに使う資料のフォルダ', 'A folder of documents to answer from'));
+          if (f && !S.config.library.folders.includes(f)) setConfig((c) => c.library.folders.push(f));
+        } }, L('フォルダを足す…', 'Add folder…'))),
+        note(L('ここに足すと、会話で「資料」の中身をたずねたときに、AI が合う部分を探し、ファイルの名前を添えて答えます。文・PDF・Word（docx）・表（CSV）・Web ページ・プログラムを読みます。写真だけの PDF と、隠しファイルは読みません。',
+          'Ask about these documents in a chat, and the AI finds the matching passages and answers with the file names. It reads text, PDF, Word (docx), CSV, web pages and code, but not scanned PDFs or hidden files.')),
+      ]),
+      section(L('索引', 'Index'), [
+        line(L('読み込んだ資料', 'Documents read'), h('span.val.digits', L(`${sum.files} 件・${sum.passages} 区切り`, `${sum.files} files, ${sum.passages} passages`))),
+        lib.progress
+          ? line(L(`読み込んでいます　${lib.progress[0]} / ${lib.progress[1]}`, `Reading  ${lib.progress[0]} / ${lib.progress[1]}`), h('button.btn', { onclick: () => invoke('stop_library') }, L('中止', 'Cancel')))
+          : line('', h('button.btn', { disabled: !folders.length || !lib.ready, onclick: () => invoke('refresh_library') }, L('今すぐ読み込む', 'Update Now'))),
+        lib.problem ? h('div.line.c-pink.selectable', lib.problem) : null,
+        sum.skipped.length ? h('details.disclose', { style: { padding: '9px 12px' } }, h('summary', icon('chevron-right', 'chev'), L(`読めなかったファイル（${sum.skipped.length}）`, `Files that could not be read (${sum.skipped.length})`)),
+          h('div.caption.selectable', sum.skipped.slice(0, 50).map((n) => h('div', n)))) : null,
+        note(L('会話で探すときに、変わったファイルだけを自動で読み直します。索引はこの PC の中だけに置き、フォルダを外して読み込み直すと消えます。',
+          'Changed files are read again automatically when the AI searches. The index stays on this PC, and removed folders leave it at the next update.')),
+      ]),
+    ];
+  },
   memory() {
     const m = S.config.memory;
     const r = S.reclaim || { candidates: [], log: [] };

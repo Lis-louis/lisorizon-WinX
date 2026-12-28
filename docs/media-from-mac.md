@@ -23,3 +23,18 @@
 7. 会話 → 画像 → 会話で、モデルが入れ替わって続けられること。会話の中で頼んだ画像・動画が見えること
 8. API：別の鍵から動画が見えない（404）こと、作っている途中の `DELETE` で止まること
 9. 利用者の名前が日本語の PC で動くこと（補助プログラムは `utf8.manifest` で UTF-8 にしている）
+
+---
+
+# 資料から答える・埋め込み（2026-12-28 に追加。これも Windows では動かしていない）
+
+- `crates/core/src/library.rs`：文を区切る・索引・検索・道具 `search_library`
+- `crates/engine/src/embedder.rs`：埋め込みのモデル（会話のモデルとは別に 1 つだけ持つ。計算の順番は同じ列）
+- `crates/engine/src/server.rs`：`POST /v1/embeddings`、`app/src/state/library.rs`、設定の「資料」
+
+## Windows で確かめること
+
+1. `Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0` を設定の「資料」からダウンロードでき、会話のモデルの一覧に出ないこと
+2. PDF・docx・日本語の文書のフォルダを足し、会話でたずねると、ファイルの名前つきで正しく答えること
+3. 会話のモデルと並べて読み込んでもメモリが足りること。使わないまま時間がたつと降りること
+4. `POST /v1/embeddings`：似た文どうしの内積が、違う文より大きいこと。`dimensions`・`base64` も

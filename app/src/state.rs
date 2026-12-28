@@ -18,6 +18,7 @@ use lisorizon_core::protection::{Decision, HaltReason, Reading};
 use lisorizon_core::scheduling::{self as sched, Priority};
 use lisorizon_core::tools::{self, mcp::MCPHub};
 use lisorizon_core::updates::{self, Release};
+use lisorizon_engine::embedder::Embedders;
 use lisorizon_engine::local::LocalModelClient;
 use lisorizon_engine::media::{bundled_helper, MediaMaker};
 use lisorizon_engine::models::{self, Downloader, ModelInfo};
@@ -119,6 +120,10 @@ pub struct Ui {
     pub making: Option<create::Making>,
     pub items: Vec<create::Item>,
     pub create_error: Option<String>,
+    // 資料（state/library.rs）
+    pub library: lisorizon_core::library::Summary,
+    pub library_progress: Option<(usize, usize)>,
+    pub library_problem: Option<String>,
     allowed: HashMap<Uuid, HashSet<String>>,
     swap_halt_since: Option<Instant>,
     guard: MemoryGuard,
@@ -150,6 +155,9 @@ pub struct App {
     pub pool: Arc<ModelPool>,
     pub media: Arc<MediaMaker>,
     make_stop: Mutex<Option<Arc<Notify>>>,
+    pub embedders: Arc<Embedders>,
+    index: tokio::sync::Mutex<lisorizon_core::library::Library>,
+    library_stop: std::sync::atomic::AtomicBool,
     pub governor: Arc<Governor>,
     pub store: ConversationStore,
     pub memory: Arc<MemoryStore>,
@@ -174,6 +182,7 @@ pub struct App {
 }
 
 pub mod create;
+pub mod library;
 mod reclaim;
 mod schedule;
 
@@ -193,6 +202,7 @@ impl App {
         let memory = Arc::new(MemoryStore::new(paths::memory()));
         let store = ConversationStore::new(paths::conversations());
         let keys = load_keys();
+        let index = lisorizon_core::library::Library::open(paths::library());
         let ui = Ui {
             guard: MemoryGuard::new((cfg.models.unload_after_minutes * 60) as f64),
             config: cfg,
@@ -229,6 +239,9 @@ impl App {
             making: None,
             items: create::list_items(&paths::media()),
             create_error: None,
+            library: index.summary(),
+            library_progress: None,
+            library_problem: None,
             allowed: HashMap::new(),
             swap_halt_since: None,
             closing: false,
@@ -243,11 +256,15 @@ impl App {
             let shared = shared.clone();
             Arc::new(MediaMaker { pool: pool.clone(), helper: bundled_helper(), models: Arc::new(move || shared.lock().folder.clone()) })
         };
+        let embedders = Embedders::new(pool.clone());
         let app = Arc::new(App {
             handle,
             pool,
             media,
             make_stop: Mutex::new(None),
+            embedders,
+            index: tokio::sync::Mutex::new(index),
+            library_stop: Default::default(),
             governor,
             store,
             memory,
@@ -500,6 +517,8 @@ impl App {
         let limits = chat.map(|m| (self.pool.context_limit(&m, TaskKind::Chat), self.pool.context_limit(&m, TaskKind::Work)));
         self.ui.lock().limits = limits;
         self.guard_memory(&reading).await;
+        let idle = self.ui.lock().config.models.unload_after_minutes.max(1) * 60;
+        self.embedders.tidy(idle as f64).await;
         self.watch_config();
         // 新しい版：1 日に 1 回
         let (check, checking) = {
@@ -748,7 +767,9 @@ impl App {
     // MARK: モデル
 
     pub fn refresh(&self) {
-        let list = models::scan(&self.folder());
+        // 埋め込みのモデルは会話に使えないので、別に持つ
+        let (embed, list): (Vec<ModelInfo>, Vec<ModelInfo>) = models::scan(&self.folder()).into_iter().partition(|m| m.is_embedding());
+        self.embedders.set_catalog(embed);
         self.pool.set_catalog(list.clone());
         self.ui.lock().models = list;
     }
@@ -1430,7 +1451,7 @@ impl App {
         let app = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut mcp_tools = if use_tools { app.mcp.tools(&cfg.agent.mcp).await } else { vec![] };
-            mcp_tools.extend(app.media_tools());
+            mcp_tools.extend(app.own_tools());
             app.ui.lock().mcp_problems = app.mcp.problems().await;
             let tools = if use_tools { tools::tools_for(&ctx, mcp_tools) } else { vec![] };
             let host = Arc::new(AppHost { app: app.clone(), id: start.id });
@@ -1614,6 +1635,7 @@ impl App {
             let ctx = ServerContext {
                 pool: self.pool.clone(),
                 media: self.media.clone(),
+                embedders: self.embedders.clone(),
                 pacer: Arc::new(move || Arc::new(GovernorPacer(governor.clone())) as Arc<dyn Pacer>),
                 access: Arc::new(move || {
                     let s = shared.lock();
@@ -1725,6 +1747,7 @@ impl App {
         write_running(None);
         self.downloader.cancel();
         self.stop_create();
+        self.stop_library();
         self.mcp.stop_all().await;
         for _ in 0..600 {
             let ui = self.ui.lock();
@@ -1735,6 +1758,7 @@ impl App {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        self.embedders.close().await;
         self.pool.unload_all().await;
         self.governor.stop();
     }
@@ -1848,6 +1872,7 @@ impl App {
             v["making"] = json!(ui.making);
             v["items"] = json!(ui.items);
             v["createError"] = json!(ui.create_error);
+            v["library"] = json!({"summary": ui.library, "progress": ui.library_progress, "problem": ui.library_problem, "ready": !self.embedders.models().is_empty(), "suggested": library::SUGGESTED});
         }
         v["approval"] = json!(approval);
         v

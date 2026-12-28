@@ -162,6 +162,14 @@ impl Chat {
     pub const OUTPUT_RANGE: (i64, i64) = (256, 8_192);
 }
 
+/// 会話で答えに使う資料
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LibrarySettings {
+    /// 資料のフォルダ
+    pub folders: Vec<String>,
+}
+
 /// MCP の道具をくれるもの。command なら標準入出力で、url なら HTTP（Streamable HTTP）でつなぐ
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MCPServer {
@@ -301,6 +309,8 @@ pub struct AppConfig {
     pub profiles: BTreeMap<String, Profile>,
     /// プロジェクト（会話のまとまり）
     pub projects: Vec<crate::project::Project>,
+    /// 会話で答えに使う資料
+    pub library: LibrarySettings,
     /// 決まった時刻に AI に頼むこと
     pub schedules: Vec<crate::schedule::Schedule>,
 }
@@ -420,6 +430,10 @@ pub mod paths {
     }
     pub fn default_models() -> PathBuf {
         home().join("models")
+    }
+    /// 資料の索引
+    pub fn library() -> PathBuf {
+        home().join("library")
     }
     /// つくった画像と動画
     pub fn media() -> PathBuf {

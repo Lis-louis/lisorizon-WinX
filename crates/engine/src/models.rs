@@ -88,6 +88,14 @@ fn in_folder(dir: &Path) -> Vec<ModelInfo> {
         .collect()
 }
 
+impl ModelInfo {
+    /// 埋め込みのモデル（会話はできない）か。GGUF を配る人の名前の付け方で見分ける
+    pub fn is_embedding(&self) -> bool {
+        let n = format!("{} {}", self.name, self.path.file_name().unwrap_or_default().to_string_lossy()).to_lowercase();
+        ["embed", "bge-", "all-minilm", "e5-small", "e5-base", "e5-large", "gte-"].iter().any(|k| n.contains(k)) && !n.contains("rerank")
+    }
+}
+
 /// フォルダの中のモデルを探す（4 段まで）
 pub fn scan(folder: &Path) -> Vec<ModelInfo> {
     let mut found = vec![];
@@ -344,6 +352,13 @@ mod tests {
         assert_eq!(parse_repo("a/b:Q8_0"), Some(("a/b".into(), Some("Q8_0".into()))));
         assert_eq!(parse_repo("../x"), None);
         assert_eq!(parse_repo("a/b/c"), None);
+    }
+
+    #[test]
+    fn tells_embedding_models() {
+        let m = |n: &str| ModelInfo { name: n.into(), path: PathBuf::from("x.gguf"), mmproj: None, gb: 1.0 }.is_embedding();
+        assert!(m("Qwen3-Embedding-0.6B-GGUF") && m("nomic-embed-text-v1.5-GGUF") && m("bge-m3-GGUF"));
+        assert!(!m("gemma-4-E2B-it-GGUF") && !m("bge-reranker-v2-m3-GGUF"));
     }
 
     #[test]

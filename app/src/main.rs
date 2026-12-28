@@ -164,6 +164,8 @@ fn main() {
             commands::set_vision,
             commands::start_download,
             commands::cancel_download,
+            commands::refresh_library,
+            commands::stop_library,
             commands::create_media,
             commands::stop_create,
             commands::delete_media,

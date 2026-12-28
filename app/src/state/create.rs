@@ -253,9 +253,9 @@ impl App {
         self.emit_state();
     }
 
-    /// 会話で使える道具（モデルが入っているものだけ）
-    pub(super) fn media_tools(self: &Arc<Self>) -> Vec<Arc<dyn AgentTool>> {
-        self.media.installed().iter().map(|m| Arc::new(MakeTool::new(self.clone(), m.kind)) as Arc<dyn AgentTool>).collect()
+    /// アプリが足す会話の道具：画像・動画・資料（使える用意のあるものだけ）
+    pub(super) fn own_tools(self: &Arc<Self>) -> Vec<Arc<dyn AgentTool>> {
+        self.media.installed().iter().map(|m| Arc::new(MakeTool::new(self.clone(), m.kind)) as Arc<dyn AgentTool>).chain(self.library_tool()).collect()
     }
 }
 

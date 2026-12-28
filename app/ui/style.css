@@ -372,9 +372,9 @@ body.generating .msg-actions { visibility: hidden; }
 #create { flex: 1; overflow-y: auto; }
 .create-in { max-width: 820px; margin: 0 auto; padding: 28px; display: flex; flex-direction: column; gap: 18px; }
 .create-in h1 { font-size: 19px; font-weight: 600; margin: 0; }
-.tabs { display: inline-flex; align-self: flex-start; background: var(--quaternary); border-radius: 8px; padding: 2px; }
-.tabs button { border: 0; background: transparent; padding: 5px 16px; border-radius: 6px; }
-.tabs button.on { background: var(--surface); box-shadow: var(--shadow); font-weight: 600; }
+.make-tabs { display: inline-flex; align-self: flex-start; background: var(--quaternary); border-radius: 8px; padding: 2px; }
+.make-tabs button { border: 0; background: transparent; padding: 5px 16px; border-radius: 6px; }
+.make-tabs button.on { background: var(--surface); box-shadow: var(--shadow); font-weight: 600; }
 .make-card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 .make-card h2 { font-size: 16px; font-weight: 600; margin: 0; }
 .make-card p { margin: 0; line-height: 1.6; }

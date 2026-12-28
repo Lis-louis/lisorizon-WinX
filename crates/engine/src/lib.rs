@@ -1,5 +1,6 @@
 //! lisorizon-winX のエンジン：llama.cpp でモデルを動かし、OpenAI 互換の API を出す
 
+pub mod embedder;
 pub mod engine;
 pub mod local;
 pub mod media;

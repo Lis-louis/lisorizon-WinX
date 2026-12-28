@@ -21,6 +21,75 @@ impl FunctionCall {
     }
 }
 
+/// 埋め込みの頼み（POST /v1/embeddings。OpenAI と同じ形）
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmbeddingRequest {
+    pub model: Option<String>,
+    pub input: Vec<String>,
+    /// 返す数の個数。モデルの数より少なければ、前から切って長さを 1 にそろえ直す
+    pub dimensions: Option<usize>,
+    /// 数の並びではなく、base64（little-endian の float32）で返す
+    pub base64: bool,
+}
+
+/// 長さを 1 にそろえる
+pub fn unit(mut v: Vec<f32>) -> Vec<f32> {
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 {
+        v.iter_mut().for_each(|x| *x /= n);
+    }
+    v
+}
+
+impl EmbeddingRequest {
+    /// 1 回に受ける文の数の上限
+    pub const MAX_INPUTS: usize = 256;
+
+    pub fn from_json(data: &[u8]) -> Result<Self, APIError> {
+        let mut b: Value = serde_json::from_slice(data).ok().filter(Value::is_object).ok_or_else(|| bad("body must be a JSON object"))?;
+        b.as_object_mut().unwrap().retain(|_, x| !x.is_null());
+        let model = match b.get("model") {
+            None => None,
+            Some(m) => Some(m.as_str().filter(|s| !s.is_empty()).ok_or_else(|| bad("model must be a model id"))?.to_string()),
+        };
+        let input: Vec<String> = match b.get("input") {
+            Some(Value::String(s)) => vec![s.clone()],
+            Some(Value::Array(l)) if !l.is_empty() && l.iter().all(Value::is_string) => l.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            Some(_) => return Err(bad("input must be a string or an array of strings")),
+            None => return Err(bad("input is required (a string or an array of strings)")),
+        };
+        if input.len() > Self::MAX_INPUTS {
+            return Err(bad(format!("input can have at most {} items", Self::MAX_INPUTS)));
+        }
+        let dimensions = match b.get("dimensions") {
+            None => None,
+            Some(d) => Some(d.as_u64().filter(|n| *n > 0).ok_or_else(|| bad("dimensions must be a positive integer"))? as usize),
+        };
+        let base64 = match b.get("encoding_format").map(|f| f.as_str()) {
+            None | Some(Some("float")) => false,
+            Some(Some("base64")) => true,
+            _ => return Err(bad("encoding_format must be float or base64")),
+        };
+        Ok(EmbeddingRequest { model, input, dimensions, base64 })
+    }
+
+    pub fn reply(&self, model: &str, vectors: Vec<Vec<f32>>, tokens: usize) -> Value {
+        let data: Vec<Value> = vectors
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut v)| {
+                if let Some(n) = self.dimensions.filter(|n| *n < v.len()) {
+                    v.truncate(n);
+                    v = unit(v);
+                }
+                let e = if self.base64 { json!(base64::engine::general_purpose::STANDARD.encode(v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())) } else { json!(v) };
+                json!({"object": "embedding", "index": i, "embedding": e})
+            })
+            .collect();
+        json!({"object": "list", "model": model, "data": data, "usage": {"prompt_tokens": tokens, "total_tokens": tokens}})
+    }
+}
+
 /// 会話の 1 つの発言
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ChatTurn {
@@ -389,6 +458,20 @@ pub fn request_rejection(method: &str, headers: &HashMap<String, Vec<String>>, p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedding_requests() {
+        let r = EmbeddingRequest::from_json(br#"{"input":"a","dimensions":2,"model":null}"#).unwrap();
+        assert_eq!((r.model.clone(), r.input.len(), r.dimensions, r.base64), (None, 1, Some(2), false));
+        let v = r.reply("m", vec![vec![3.0, 4.0, 9.0]], 5);
+        assert_eq!(v["data"][0]["embedding"].as_array().unwrap().iter().map(|x| (x.as_f64().unwrap() * 10.0).round()).collect::<Vec<_>>(), [6.0, 8.0]);
+        assert_eq!(v["usage"]["total_tokens"], 5);
+        let r = EmbeddingRequest::from_json(br#"{"input":["a","b"],"encoding_format":"base64"}"#).unwrap();
+        assert_eq!(r.reply("m", vec![vec![1.0], vec![0.0]], 2)["data"][0]["embedding"], "AACAPw==");
+        for b in ["[]", "{}", r#"{"input":[]}"#, r#"{"input":[1]}"#, r#"{"input":"a","dimensions":0}"#, r#"{"input":"a","encoding_format":"x"}"#] {
+            assert!(EmbeddingRequest::from_json(b.as_bytes()).is_err(), "{b}");
+        }
+    }
 
     #[test]
     fn parses_requests() {

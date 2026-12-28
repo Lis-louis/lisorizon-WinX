@@ -12,6 +12,7 @@ pub mod gguf;
 pub mod hooks;
 pub mod governor;
 pub mod lang;
+pub mod library;
 pub mod media;
 pub mod memory_guard;
 pub mod memory_reclaim;

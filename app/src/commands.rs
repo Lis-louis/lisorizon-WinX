@@ -217,6 +217,17 @@ pub fn cancel_download(app: S) {
     app.downloader.cancel();
 }
 
+// 資料
+
+#[tauri::command]
+pub fn refresh_library(app: S) {
+    app.inner().refresh_library();
+}
+#[tauri::command]
+pub fn stop_library(app: S) {
+    app.stop_library();
+}
+
 // 画像・動画をつくる
 
 #[tauri::command]

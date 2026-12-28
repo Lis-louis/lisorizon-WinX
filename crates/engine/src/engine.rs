@@ -42,7 +42,7 @@ pub enum GenerationEvent {
 pub type GenerationStream = mpsc::Receiver<Result<GenerationEvent, APIError>>;
 
 /// llama.cpp の始まり（1 回だけ）
-fn backend() -> &'static LlamaBackend {
+pub(crate) fn backend() -> &'static LlamaBackend {
     static B: OnceLock<LlamaBackend> = OnceLock::new();
     B.get_or_init(|| {
         llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default().with_logs_enabled(true));
@@ -257,7 +257,7 @@ impl Drop for Engine {
     }
 }
 
-fn threads() -> i32 {
+pub(crate) fn threads() -> i32 {
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     // 半分を使う（画面やほかのアプリのために残す）
     ((n / 2).clamp(1, 8)) as i32

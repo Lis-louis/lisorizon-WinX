@@ -1,6 +1,7 @@
 //! OpenAI 互換の受け口。この PC の中（127.0.0.1）だけで待ち受ける
 
 use crate::engine::GenerationEvent;
+use crate::embedder::Embedders;
 use crate::media::{MediaMaker, Order};
 use crate::pool::ModelPool;
 use axum::body::{Body, Bytes};
@@ -30,6 +31,8 @@ pub struct ServerContext {
     pub pool: Arc<ModelPool>,
     /// 画像・動画を作るところ
     pub media: Arc<MediaMaker>,
+    /// 埋め込み
+    pub embedders: Arc<Embedders>,
     /// 生成の速さを決める
     pub pacer: Arc<dyn Fn() -> Arc<dyn Pacer> + Send + Sync>,
     /// 鍵の一覧・鍵が要るか・名前で読み込むか
@@ -153,6 +156,7 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
                 l.into_iter().map(|n| (n, true)).collect()
             };
             if auto {
+                list.extend(s.ctx.embedders.models().into_iter().map(|m| (m.name, false)));
                 list.extend(s.ctx.media.installed().iter().map(|m| (m.id.to_string(), false)));
             }
             Ok(json_response(out::models(&list.into_iter().filter(|(n, _)| caller.may_use(n)).collect::<Vec<_>>())))
@@ -211,6 +215,20 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
             h.insert("content-type", HeaderValue::from_static("text/event-stream"));
             h.insert("cache-control", HeaderValue::from_static("no-cache"));
             Ok(r)
+        }
+        ("POST", "/v1/embeddings") => {
+            let req = openai::EmbeddingRequest::from_json(&body)?;
+            let m = s.ctx.embedders.pick(req.model.as_deref())?;
+            if !caller.may_use(&m.name) {
+                return Err(APIError::new(403, format!("this API key cannot use the model '{}'", m.name)));
+            }
+            if !caller.auto_load.unwrap_or(auto_load) {
+                return Err(APIError::new(403, "loading models on request is turned off, so embeddings cannot be made"));
+            }
+            let _ticket = s.admission.enter(&caller.owner())?;
+            wait_while_paused(s).await?;
+            let (v, tokens) = s.ctx.embedders.embed(&m, req.input.clone(), caller.priority, &caller.owner(), (s.ctx.pacer)()).await?;
+            Ok(json_response(req.reply(&m.name, v, tokens)))
         }
         ("POST", "/v1/images/generations") => {
             let req = ImageRequest::from_json(&body)?;
@@ -535,6 +553,7 @@ async fn status(s: &Arc<Shared>) -> Value {
             })
         })
         .collect();
+    models.extend(s.ctx.embedders.models().iter().map(|m| json!({"id": m.name, "kind": "embedding", "size_gb": tenth(m.gb), "state": "not_loaded", "vision": false})));
     models.extend(s.ctx.media.installed().iter().map(|m| {
         json!({"id": m.id, "kind": m.kind, "size_gb": tenth(m.bytes() as f64 / 1_073_741_824.0), "memory_gb": m.memory_gb, "state": "not_loaded", "vision": false})
     }));

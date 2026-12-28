@@ -117,7 +117,7 @@ function renderCreate() {
     const tab = (video, label) => h('button' + (make.video === video ? '.on' : ''), { disabled: !!S.making, 'aria-pressed': String(make.video === video), onclick: () => setMake({ video }) }, label);
     box.replaceChildren(h('div.create-in',
       h('h1', L('画像・動画をつくる', 'Create')),
-      h('div.tabs', tab(false, L('画像', 'Image')), tab(true, L('動画', 'Video'))),
+      h('div.make-tabs', tab(false, L('画像', 'Image')), tab(true, L('動画', 'Video'))),
       !S.create.helper ? h('div.make-card', L('つくるための部品が、このアプリに入っていません。', 'The part that makes images is missing from this app.')) : ready ? createForm() : createDownload(model),
       S.items.length ? h('div.gallery', S.items.map(tile)) : null));
     box.scrollTop = at;

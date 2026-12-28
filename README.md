@@ -99,6 +99,7 @@ With a model that supports tool calling (Gemma 4, Qwen3 and others), the AI can 
 | Clipboard | Read and set | Asks |
 | Web | Search and read pages (off by default) | Turning it on counts as permission |
 | Remember | Remember things about you for later conversations | Always asks |
+| Search your documents | Finds matching passages in the folders added in Settings → Library | Doesn't ask |
 | Create images | Makes a new image and shows it in the chat (only when an image model is installed) | Doesn't ask |
 | Create videos | Makes a short clip and shows it in the chat (only when a video model is installed) | Doesn't ask |
 | MCP | External tools you add in Settings | Asks unless marked read-only |
@@ -107,6 +108,13 @@ With a model that supports tool calling (Gemma 4, Qwen3 and others), the AI can 
 - Choose what runs without asking: "Always ask (recommended)", "Auto-approve file edits" or "Full auto". You can change it per conversation
 - Each tool use leaves a record in the conversation (with the diff for edits)
 - The Mac app's Calendar and Reminders tools aren't available on Windows
+
+### Answering from your documents
+
+Add folders in Settings → Library. When you ask about them in a chat, the AI searches for the matching passages and answers with the file names. It needs a small embedding model (0.6 GB, downloaded there). The index stays on this PC.
+
+- It reads text, PDF, Word (docx), CSV, web pages and code. Scanned PDFs and hidden files are not read
+- Changed files are read again automatically when the AI searches
 
 ### Creating images and videos
 
@@ -217,6 +225,7 @@ http://127.0.0.1:8081/v1
 |---|---|
 | `GET /v1/models` | Available models (`loaded` tells whether one is loaded) |
 | `POST /v1/chat/completions` | Chat (`stream`, `tools` and images supported) |
+| `POST /v1/embeddings` | Embeddings with an embedding model (OpenAI format: `input`, `dimensions`, `encoding_format`) |
 | `POST /v1/images/generations` | Makes images with an image model (OpenAI format; returns base64 PNG) |
 | `POST /v1/videos` | Starts making a video and returns at once (OpenAI format) |
 | `GET /v1/videos`, `GET /v1/videos/{id}` | Your app's videos, and the status of one |
