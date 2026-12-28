@@ -419,7 +419,7 @@ impl AgentTool for WriteFileTool {
         }
         crate::config::paths::write_private(content.as_bytes(), &p).map_err(|e| ToolError(e.to_string()))?;
         let shown = access::show(&p, ctx);
-        Ok(ToolOutput { text: format!("Wrote {shown} ({} lines).", content.split('\n').count()), diff: Some(diff(&before, content, &shown)) })
+        Ok(ToolOutput { text: format!("Wrote {shown} ({} lines).", content.split('\n').count()), diff: Some(diff(&before, content, &shown)), ..Default::default() })
     }
 }
 
@@ -471,7 +471,7 @@ impl AgentTool for EditFileTool {
         }
         crate::config::paths::write_private(data.as_bytes(), &p).map_err(|e| ToolError(e.to_string()))?;
         let shown = access::show(&p, ctx);
-        Ok(ToolOutput { text: format!("Edited {shown}."), diff: Some(diff(&before, &after, &shown)) })
+        Ok(ToolOutput { text: format!("Edited {shown}."), diff: Some(diff(&before, &after, &shown)), ..Default::default() })
     }
 }
 

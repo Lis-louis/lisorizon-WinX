@@ -1750,9 +1750,11 @@ impl App {
         self.stop_library();
         self.mcp.stop_all().await;
         for _ in 0..600 {
-            let ui = self.ui.lock();
-            let quiet = ui.loading_name.is_none() && ui.making.is_none();
-            drop(ui);
+            // 鍵は待つ前に必ず放す
+            let quiet = {
+                let ui = self.ui.lock();
+                ui.loading_name.is_none() && ui.making.is_none()
+            };
             if quiet {
                 break;
             }
