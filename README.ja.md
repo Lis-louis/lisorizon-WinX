@@ -345,6 +345,7 @@ crates/engine/   llama.cpp で AI を動かす、センサー、OpenAI 互換の
 crates/procs/    動いているプログラムの一覧・メモリ・閉じ方（メモリを空けるとき）
 app/             アプリ（Tauri）。app/ui が画面
 media/           画像・動画をつくる補助プログラム（stable-diffusion.cpp を使う）
+train/           会話の話し方を学習する補助プログラム（llama.cpp の派生版 qvac-fabric を使う）
 cli/             CLI（lisorizon コマンド）
 scripts/         ビルドと配布用の道具
 assets/          アイコンと lisorizon のロゴ
