@@ -177,6 +177,8 @@ fn main() {
             commands::train_delete,
             commands::create_media,
             commands::stop_create,
+            commands::add_style,
+            commands::delete_style,
             commands::delete_media,
             commands::reveal_media,
             commands::media_file,

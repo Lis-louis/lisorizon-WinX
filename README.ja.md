@@ -129,7 +129,7 @@ Mac 版 [lisorizon-MLX](https://github.com/Lis-louis/lisorizon-MLX) の Windows 
 
 左の欄の一番上の「**画像・動画をつくる**」を押します。初めは、その画面でモデルをダウンロードします。途中で止まっても、続きから取れます。
 
-- **画像**：[FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)（7 GB、Apache-2.0）。文を書き、形と枚数を選んで「**つくる**」（Ctrl+Enter）を押します。「**元の画像**」を選ぶと、その画像を文のとおりに変えます
+- **画像**：[FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)（7 GB、Apache-2.0）。文を書き、形と枚数を選んで「**つくる**」（Ctrl+Enter）を押します。「**元の画像**」を選ぶと、その画像を文のとおりに変えます。Mac 版で覚えさせた絵柄は、「**絵柄を取り込む**」でフォルダを選ぶと使えます（Windows での絵柄の学習はできません）
 - **動画**：[FastWan2.2 5B](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers)（7.9 GB）。音のない 1〜5 秒の動画（832×480 か 1280×704）で、画像から始めることもできます。文は英語の方が正確です
 - つくったものを右クリックすると、同じ設定を使う・元にする・動かす・ごみ箱に入れる、が選べます
 - `%LOCALAPPDATA%\lisorizon-winX\media` に、AI でつくった印を付けて保存します。外へは何も送りません
@@ -260,7 +260,7 @@ curl.exe http://127.0.0.1:8081/v1/chat/completions `
 - **道具呼び出し**：`tools` と `tool_choice`（`auto` か `none`）を使えます。返事の `tool_calls` と、`role: "tool"` の答えも OpenAI と同じ形です
 - **画像**：`image_url` に data: URL（PNG・JPEG・WebP・GIF の base64、1 枚 20 MB まで）を入れます。この PC のファイルやネットの画像は読みません。画像を読む形で読み込んだモデルだけが使えます
 - **画像をつくる**：`prompt`、`size`（`"1024x1024"`。縦横はそれぞれ 256〜1536 の 16 の倍数で、合計 1,048,576 画素まで）、`n`（1〜4）、名前で選ぶなら `model` を渡します。
-  OpenAI の形に 2 つ足しています：`seed`（同じ種なら同じ画像）と `image`（変えたい画像の data: URL）。返すのは `b64_json` の PNG だけです。モデルを名前で読み込む許可が要ります。API でつくった画像は、この PC には残しません
+  OpenAI の形に 2 つ足しています：`seed`（同じ種なら同じ画像）と `image`（変えたい画像の data: URL）。名前で絵柄を選ぶ `style` と、その強さ `style_strength`（0〜2）も使えます。返すのは `b64_json` の PNG だけです。モデルを名前で読み込む許可が要ります。API でつくった画像は、この PC には残しません
 - **動画をつくる**：`prompt`、`seconds`（1〜5）、`size`（`832x480`・`480x832`・`1280x704`・`704x1280`）、`seed`、`model`、`input_reference`（始まりにする PNG か JPEG の `data:` URL）を渡します。`GET /v1/videos/{id}` の `status` が `completed`（か `failed`）になったら、`/content` で受け取ります。
   見えるのは自分のアプリの動画だけで、待たせておけるのは 4 つまで、できた動画は 1 時間で消えます。API でモデルを取るときは、`FLUX.2-klein-4B` か `FastWan2.2-TI2V-5B` を pull します
 - **考える過程**：`reasoning_effort`（`low`・`medium`・`high`）と `chat_template_kwargs`（例：`{"enable_thinking": false}`）はモデルのテンプレートに渡します。考えた過程は、`stream` のとき `reasoning_content` で返します

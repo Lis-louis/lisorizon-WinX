@@ -1,7 +1,7 @@
 // 「画像・動画をつくる」画面。上に頼み、下に作ったもの
 
 let page = 'chat'; // 'chat' | 'create' | 'train'
-const make = { video: false, prompt: '', image: '1024x1024', clip: '832x480', count: 1, seconds: 2, seed: '', source: null, problem: null };
+const make = { video: false, prompt: '', image: '1024x1024', clip: '832x480', count: 1, seconds: 2, seed: '', source: null, style: '', strength: '1', problem: null };
 
 function goto(p) {
   if (page === p) return;
@@ -88,7 +88,8 @@ function startMake() {
   if (!canMake()) return;
   const [width, height] = (make.video ? make.clip : make.image).split('x').map(Number);
   make.problem = null;
-  const form = { video: make.video, prompt: make.prompt, width, height, count: make.count, seconds: make.seconds, seed: make.seed === '' ? null : +make.seed, source: make.source };
+  const form = { video: make.video, prompt: make.prompt, width, height, count: make.count, seconds: make.seconds, seed: make.seed === '' ? null : +make.seed, source: make.source,
+    style: !make.video && S.create.styles.includes(make.style) ? make.style : null, strength: +make.strength };
   invoke('create_media', { form }).catch((e) => {
     make.problem = String(e);
     renderCreate();
@@ -98,6 +99,24 @@ function startMake() {
 async function pickSource() {
   const r = await T.dialog.open({ directory: false, multiple: false, title: L('元の画像を選んでください', 'Choose a source image'), filters: [{ name: L('画像', 'Images'), extensions: ['png', 'jpg', 'jpeg'] }] });
   if (typeof r === 'string') setMake({ source: r });
+}
+
+async function addStyle() {
+  const folder = await T.dialog.open({ directory: true, multiple: false, title: L('Mac 版で覚えさせた絵柄のフォルダを選んでください', 'Choose a style folder made with the Mac version') });
+  if (typeof folder !== 'string') return;
+  make.problem = null;
+  invoke('add_style', { folder }).catch((e) => { make.problem = String(e); renderCreate(); });
+}
+
+function styleRow() {
+  const known = S.create.styles.includes(make.style);
+  const pick = select(known ? make.style : '', [['', L('絵柄なし', 'No style')], ...S.create.styles.map((s) => [s, s])], (v) => setMake({ style: v }));
+  pick.setAttribute('aria-label', L('絵柄', 'Style'));
+  const power = known && select(make.strength, [['0.6', L('弱め', 'Weaker')], ['0.8', L('少し弱め', 'Slightly weaker')], ['1', L('学習したまま', 'As trained')], ['1.2', L('少し強め', 'Slightly stronger')]], (v) => setMake({ strength: v }));
+  if (power) power.setAttribute('aria-label', L('絵柄の強さ', 'Style strength'));
+  return h('div.create-row', S.create.styles.length ? pick : null, power || null,
+    h('button.btn', { onclick: addStyle, title: L('Mac 版の「学習」で覚えさせた絵柄のフォルダを取り込みます。', 'Imports a style folder made in Training on the Mac version.') }, L('絵柄を取り込む…', 'Import Style…')),
+    known ? h('button.btn', { onclick: () => { const name = make.style; setMake({ style: '' }); invoke('delete_style', { name }); } }, L('この絵柄を消す', 'Delete This Style')) : null);
 }
 
 function setMake(change) {
@@ -111,7 +130,7 @@ function renderCreate() {
   if (page !== 'create' || !S) return;
   const model = S.create.models.find((m) => m.kind === (make.video ? 'video' : 'image'));
   const ready = S.create.installed.includes(model.id);
-  const key = JSON.stringify([LANG, ready, S.create.helper, make.video, make.image, make.clip, make.count, make.seconds, make.source, !!S.making, ready ? null : S.download, S.items.map((i) => i.file)]);
+  const key = JSON.stringify([LANG, ready, S.create.helper, make.video, make.image, make.clip, make.count, make.seconds, make.source, make.style, make.strength, S.create.styles, !!S.making, ready ? null : S.download, S.items.map((i) => i.file)]);
   if (key !== createKey) {
     createKey = key;
     const box = $('create');
@@ -179,6 +198,7 @@ function createForm() {
       h('span.spacer'),
       S.making ? h('button.btn', { onclick: () => invoke('stop_create') }, L('中止', 'Cancel'))
         : h('button.btn.primary', { 'data-go': '1', title: 'Ctrl+Enter', onclick: startMake }, L('つくる', 'Create'))),
+    make.video ? null : styleRow(),
     make.video ? h('div.caption', L(`音のない短い動画です。M6 の Mac では、この設定で約 ${minutes} 分でした。この PC でかかる時間は、GPU によって大きく変わります。その間、会話の返事は待ちます。`,
       `A short clip without sound. An M6 Mac took about ${minutes} min with these settings; the time on this PC depends greatly on its GPU. Chats wait until it finishes.`)) : null,
     h('div', { 'data-progress': '1' }));
@@ -206,7 +226,7 @@ function mediaMenu(i) {
     '-',
     { label: L('同じ設定を使う', 'Use These Settings'), run: () => {
       const size = `${i.width}x${i.height}`;
-      setMake(i.seconds ? { video: true, prompt: i.prompt, seed: String(i.seed), seconds: i.seconds, clip: size } : { video: false, prompt: i.prompt, seed: String(i.seed), count: 1, image: ['1024x1024', '1152x896', '896x1152', '512x512'].includes(size) ? size : make.image });
+      setMake(i.seconds ? { video: true, prompt: i.prompt, seed: String(i.seed), seconds: i.seconds, clip: size } : { video: false, prompt: i.prompt, seed: String(i.seed), count: 1, style: i.style || '', image: ['1024x1024', '1152x896', '896x1152', '512x512'].includes(size) ? size : make.image });
       const f = $('create').querySelector('textarea');
       if (f) f.value = make.prompt;
     } },
@@ -234,6 +254,6 @@ function openMedia(i) {
   const box = h('div.sheet.viewer',
     h('div.stage', mediaEl(i.file, i.prompt, url)),
     h('p.selectable', i.prompt),
-    h('div.create-row', h('span.caption.selectable', `${i.width} × ${i.height} · ${L('種', 'seed')} ${i.seed} · ${i.model}`), h('span.spacer'), more, h('button.btn.primary', { onclick: () => close() }, L('閉じる', 'Close'))));
+    h('div.create-row', h('span.caption.selectable', `${i.width} × ${i.height} · ${L('種', 'seed')} ${i.seed} · ${i.model}${i.style ? ' · ' + i.style : ''}`), h('span.spacer'), more, h('button.btn.primary', { onclick: () => close() }, L('閉じる', 'Close'))));
   close = sheet(box, { onClose: () => url.then((u) => URL.revokeObjectURL(u), () => {}) });
 }

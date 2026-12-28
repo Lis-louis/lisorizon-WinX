@@ -207,6 +207,14 @@ void run(const json& job) {
         check(sd_opt_set_int(o, "seed", seed + i), "seed");
         check(sd_opt_set_int(o, "sample.steps", job.value("steps", 4)), "steps");
         check(sd_opt_set_float(o, "sample.guidance.txt_cfg", job.value("cfg", 1.0)), "cfg");
+        // 学習した絵柄（LoRA）。強さは 1 が学習したまま
+        if (const auto styles = job.value("styles", json::array()); !styles.empty()) {
+            std::vector<std::string> paths;
+            for (const auto& x : styles) paths.push_back(x.at("path").get<std::string>());
+            std::vector<sd_lora_t> loras;
+            for (size_t k = 0; k < paths.size(); k++) loras.push_back({false, styles[k].value("scale", 1.0f), paths[k].c_str()});
+            check(sd_opt_set_loras(o, "loras", loras.data(), loras.size()), "styles");
+        }
         if (job.contains("source")) {
             sd_tensor_t* t = loadImage(utf8(job["source"].get<std::string>()));
             check(sd_opt_set_tensors(o, "ref_images", &t, 1), "source");

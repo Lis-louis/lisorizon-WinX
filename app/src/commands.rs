@@ -280,6 +280,14 @@ pub fn stop_create(app: S) {
     app.stop_create();
 }
 #[tauri::command]
+pub fn add_style(app: S, folder: String) -> Result<(), String> {
+    app.add_style(std::path::Path::new(&folder))
+}
+#[tauri::command]
+pub fn delete_style(app: S, name: String) {
+    app.delete_style(&name);
+}
+#[tauri::command]
 pub fn delete_media(app: S, file: String) {
     app.delete_media(&file);
 }

@@ -439,6 +439,10 @@ pub mod paths {
     pub fn media() -> PathBuf {
         home().join("media")
     }
+    /// 画像の絵柄（Mac 版で覚えさせたもの）
+    pub fn styles() -> PathBuf {
+        home().join("styles")
+    }
     pub fn logs() -> PathBuf {
         home().join("logs")
     }

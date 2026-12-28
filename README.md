@@ -129,7 +129,7 @@ Open Training in the sidebar, add examples (a JSONL file, or chats you pick), an
 
 Click **Create** at the top of the sidebar. The first time, download the model there. An interrupted download continues where it left off.
 
-- **Images**: [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (7 GB, Apache-2.0). Describe the image, choose a shape and how many, and click **Create** (Ctrl+Enter). Add a **Source Image** to have it changed as you describe
+- **Images**: [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (7 GB, Apache-2.0). Describe the image, choose a shape and how many, and click **Create** (Ctrl+Enter). Add a **Source Image** to have it changed as you describe. A style trained on the Mac version can be used here too: choose **Import Style** and pick its folder (training an image style on Windows is not available)
 - **Videos**: [FastWan2.2 5B](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers) (7.9 GB). It makes silent clips of 1 to 5 seconds at 832×480 or 1280×704, from text or starting from an image. English descriptions work best
 - Right-click a result to reuse its settings, use it as a source, animate it, or move it to the Recycle Bin
 - Results are saved in `%LOCALAPPDATA%\lisorizon-winX\media`, with a metadata mark that they were made by AI. Nothing is sent outside your PC
@@ -260,7 +260,7 @@ curl.exe http://127.0.0.1:8081/v1/chat/completions `
 - **Tool calls**: `tools` and `tool_choice` (`auto` or `none`). `tool_calls` in replies and `role: "tool"` results use the OpenAI format
 - **Images**: put a data: URL (base64 PNG, JPEG, WebP or GIF, up to 20 MB each) in `image_url`. Files on this PC and images on the web aren't read. Only models loaded with image support can use them
 - **Creating images**: `prompt`, `size` (`"1024x1024"`; each side 256 to 1536 in steps of 16, up to 1,048,576 pixels in total), `n` (1 to 4), and `model` if you want to name it.
-  Two additions to the OpenAI format: `seed` (the same seed makes the same image) and `image` (a data URL to change). Only `b64_json` and PNG are supported. The app needs permission to load models. Images made over the API are not kept on this PC
+  Two additions to the OpenAI format: `seed` (the same seed makes the same image) and `image` (a data URL to change). To use an image style, add `style` (its name) and `style_strength` (0 to 2). Only `b64_json` and PNG are supported. The app needs permission to load models. Images made over the API are not kept on this PC
 - **Creating videos**: `prompt`, `seconds` (1 to 5), `size` (`832x480`, `480x832`, `1280x704` or `704x1280`), `seed`, `model`, and `input_reference` (a `data:` URL of a PNG or JPEG to start from). Poll `GET /v1/videos/{id}` until `status` is `completed` (or `failed`), then get `/content`.
   An app sees only its own videos, can have up to 4 waiting, and finished videos are deleted after 1 hour. To get the models over the API, pull `FLUX.2-klein-4B` or `FastWan2.2-TI2V-5B`
 - **Reasoning**: `reasoning_effort` (`low`, `medium`, `high`) and `chat_template_kwargs` (for example `{"enable_thinking": false}`) are passed to the model's template. With `stream`, reasoning comes back in `reasoning_content`

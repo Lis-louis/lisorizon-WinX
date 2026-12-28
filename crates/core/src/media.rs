@@ -56,6 +56,48 @@ pub struct ImageRequest {
     pub seed: Option<i64>,
     /// 元にする画像
     pub source: Option<Vec<u8>>,
+    /// 使う絵柄の名前と強さ（1 が学習したまま）
+    pub style: Option<String>,
+    pub style_strength: f64,
+}
+
+/// 画像の絵柄（Mac 版で学習した追加分）。1 つのフォルダに style.json と style.safetensors
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Style {
+    pub name: String,
+    pub trigger: String,
+    pub model: String,
+    #[serde(skip)]
+    pub file: PathBuf,
+}
+
+impl Style {
+    pub const INFO: &'static str = "style.json";
+    pub const WEIGHTS: &'static str = "style.safetensors";
+
+    /// フォルダを読む。形が違えば None
+    pub fn read(dir: &Path) -> Option<Style> {
+        let file = dir.join(Self::WEIGHTS);
+        let info = dir.join(Self::INFO);
+        if std::fs::metadata(&info).ok()?.len() > 65_536 || !file.is_file() {
+            return None;
+        }
+        let mut s: Style = serde_json::from_slice(&std::fs::read(info).ok()?).ok()?;
+        let named = !s.name.trim().is_empty() && s.name.chars().count() <= 40;
+        let trigger = !s.trigger.is_empty() && s.trigger.len() <= 24 && s.trigger.chars().all(|c| c.is_ascii_alphanumeric());
+        s.file = file;
+        (named && trigger).then_some(s)
+    }
+    /// folder の中の絵柄（名前の順）
+    pub fn all(folder: &Path) -> Vec<Style> {
+        let mut v: Vec<Style> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| Self::read(&e.path())).collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v
+    }
+    /// 合言葉が文に無ければ、頭に足す
+    pub fn prompt(&self, p: &str) -> String {
+        if p.to_lowercase().contains(&self.trigger.to_lowercase()) { p.into() } else { format!("{}, {p}", self.trigger) }
+    }
 }
 
 impl ImageRequest {
@@ -66,7 +108,7 @@ impl ImageRequest {
     pub const MAX_COUNT: u32 = 4;
 
     pub fn new(prompt: &str, width: u32, height: u32) -> Self {
-        ImageRequest { model: None, prompt: prompt.into(), width, height, count: 1, seed: None, source: None }
+        ImageRequest { model: None, prompt: prompt.into(), width, height, count: 1, seed: None, source: None, style: None, style_strength: 1.0 }
     }
     pub fn valid_size(w: u32, h: u32) -> bool {
         Self::SIDES.contains(&w) && Self::SIDES.contains(&h) && w % Self::STEP == 0 && h % Self::STEP == 0 && w * h <= Self::MAX_PIXELS
@@ -93,6 +135,12 @@ impl ImageRequest {
             return Err(bad("stream is not supported for images"));
         }
         r.source = b.get("image").map(|i| openai::image(i.as_str())).transpose()?;
+        if let Some(s) = b.get("style") {
+            r.style = Some(s.as_str().filter(|s| !s.is_empty() && s.chars().count() <= 40).ok_or_else(|| bad("style must be the name of a trained style"))?.into());
+        }
+        if let Some(n) = b.get("style_strength") {
+            r.style_strength = n.as_f64().filter(|n| (0.0..=2.0).contains(n)).ok_or_else(|| bad("style_strength must be a number from 0 to 2"))?;
+        }
         Ok(r)
     }
 }
@@ -263,9 +311,14 @@ impl MediaModel {
         o
     }
     /// 補助プログラムに渡す仕事
-    pub fn image_job(&self, models: &Path, r: &ImageRequest, seed: i64, folder: &Path, name: &str, source: Option<&Path>) -> Value {
-        let mut o = self.job(models, &r.prompt, (r.width, r.height), seed, folder, name, source);
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_job(&self, models: &Path, r: &ImageRequest, seed: i64, folder: &Path, name: &str, source: Option<&Path>, style: Option<&Style>) -> Value {
+        let prompt = style.map_or_else(|| r.prompt.clone(), |s| s.prompt(&r.prompt));
+        let mut o = self.job(models, &prompt, (r.width, r.height), seed, folder, name, source);
         o["count"] = json!(r.count);
+        if let Some(s) = style {
+            o["styles"] = json!([{"path": s.file.to_string_lossy(), "scale": r.style_strength}]);
+        }
         o
     }
     pub fn video_job(&self, models: &Path, r: &VideoRequest, seed: i64, folder: &Path, name: &str, source: Option<&Path>) -> Value {
@@ -598,5 +651,35 @@ mod tests {
         let j = jobs.start(&VideoRequest::new("a"), "m", "A", |f, _| async { Ok(f) }).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(jobs.get(j["id"].as_str().unwrap(), "A").is_err());
+    }
+
+    #[test]
+    fn styles_are_found_and_used() {
+        let d = tempfile::tempdir().unwrap();
+        let put = |n: &str, json: &str, weights: bool| {
+            let p = d.path().join(n);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join(Style::INFO), json).unwrap();
+            if weights {
+                std::fs::write(p.join(Style::WEIGHTS), b"x").unwrap();
+            }
+        };
+        // Mac 版が書く形（使わない項目もある）
+        put("a", r#"{"name":"切り絵","trigger":"kirie01","model":"FLUX.2-klein-4B","images":10,"steps":200,"created":1.5}"#, true);
+        put("b", r#"{"name":"途中","trigger":"abc","model":"m"}"#, false);
+        put("c", r#"{"name":"悪い","trigger":"a b","model":"m"}"#, true);
+        let all = Style::all(d.path());
+        assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["切り絵"]);
+        assert_eq!((all[0].prompt("a cat"), all[0].prompt("a cat, Kirie01")), ("kirie01, a cat".into(), "a cat, Kirie01".into()));
+
+        let r = ImageRequest::from_json(r#"{"prompt":"a cat","style":"切り絵","style_strength":0.8}"#.as_bytes()).unwrap();
+        assert_eq!((r.style.as_deref(), r.style_strength), (Some("切り絵"), 0.8));
+        let m = MODELS.iter().find(|m| m.kind == MediaKind::Image).unwrap();
+        let o = m.image_job(d.path(), &r, 1, d.path(), "n", None, Some(&all[0]));
+        assert_eq!((o["prompt"].as_str(), o["styles"][0]["scale"].as_f64()), (Some("kirie01, a cat"), Some(0.8)));
+        assert!(m.image_job(d.path(), &r, 1, d.path(), "n", None, None).get("styles").is_none());
+        for b in [r#""style":3"#, r#""style":"""#, r#""style_strength":3"#, r#""style_strength":"x""#] {
+            assert_eq!(ImageRequest::from_json(format!("{{\"prompt\":\"a\",{b}}}").as_bytes()).unwrap_err().status, 400, "{b}");
+        }
     }
 }

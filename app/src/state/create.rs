@@ -7,7 +7,7 @@ use lisorizon_core::config::paths;
 use lisorizon_core::error::APIError;
 use lisorizon_core::governor::GovernorPacer;
 use lisorizon_core::lang::say;
-use lisorizon_core::media::{self, ImageRequest, MediaEvent, MediaKind, VideoRequest, MAX_PROMPT};
+use lisorizon_core::media::{self, ImageRequest, MediaEvent, MediaKind, Style, VideoRequest, MAX_PROMPT};
 use lisorizon_core::scheduling::Priority;
 use lisorizon_engine::media::{Made, Order};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,9 @@ pub struct Item {
     /// 動画の長さ（秒）。画像なら無い
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u32>,
+    /// 使った絵柄
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// いま作っているものの進み具合
@@ -62,6 +65,14 @@ pub struct Form {
     pub seconds: u32,
     pub seed: Option<i64>,
     pub source: Option<String>,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default = "one")]
+    pub strength: f64,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 impl Form {
@@ -95,6 +106,7 @@ impl Form {
             }
             let mut r = ImageRequest::new(&prompt, self.width, self.height);
             (r.count, r.seed, r.source) = (self.count, self.seed, source);
+            (r.style, r.style_strength) = (self.style, self.strength.clamp(0.0, 2.0));
             Ok(Wanted::Image(r))
         }
     }
@@ -133,6 +145,7 @@ impl App {
     pub(super) fn create_json(&self) -> Value {
         json!({
             "helper": self.media.helper.is_some(),
+            "styles": Style::all(&paths::styles()).iter().map(|s| &s.name).collect::<Vec<_>>(),
             "installed": self.media.installed().iter().map(|m| m.id).collect::<Vec<_>>(),
             "models": media::MODELS.iter().map(|m| json!({"id": m.id, "kind": m.kind, "gb": m.bytes() as f64 / 1e9, "license": m.license})).collect::<Vec<_>>(),
         })
@@ -179,7 +192,7 @@ impl App {
         };
         let (folder, name) = (paths::media(), chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string());
         let date = chrono::Utc::now().timestamp_millis();
-        let item = |m: &Made, model: &str, prompt: &str, (width, height): (u32, u32), seconds| Item {
+        let item = |m: &Made, model: &str, prompt: &str, (width, height): (u32, u32), seconds, style| Item {
             file: m.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             prompt: prompt.into(),
             model: model.into(),
@@ -188,15 +201,16 @@ impl App {
             seed: m.seed,
             date,
             seconds,
+            style,
         };
         let made: Vec<Item> = match &w {
             Wanted::Image(r) => {
                 let m = self.media.pick(MediaKind::Image, r.model.as_deref())?;
-                self.media.image(m, r, &folder, &name, &order).await?.iter().map(|x| item(x, m.id, &r.prompt, (r.width, r.height), None)).collect()
+                self.media.image(m, r, &folder, &name, &order).await?.iter().map(|x| item(x, m.id, &r.prompt, (r.width, r.height), None, r.style.clone())).collect()
             }
             Wanted::Video(r) => {
                 let m = self.media.pick(MediaKind::Video, r.model.as_deref())?;
-                vec![item(&self.media.video(m, r, &folder, &name, &order).await?, m.id, &r.prompt, (r.width, r.height), Some(r.seconds))]
+                vec![item(&self.media.video(m, r, &folder, &name, &order).await?, m.id, &r.prompt, (r.width, r.height), Some(r.seconds), None)]
             }
         };
         for i in &made {
@@ -233,6 +247,35 @@ impl App {
             app.emit_state();
         });
         Ok(())
+    }
+
+    /// 覚えさせた絵柄（Mac 版で作ったフォルダ）を取り込む
+    pub fn add_style(&self, from: &Path) -> Result<(), String> {
+        let s = Style::read(from).ok_or_else(|| say("絵柄のフォルダではありません（style.json と style.safetensors が入ったフォルダを選んでください）。", "This is not a style folder. Choose the folder that contains style.json and style.safetensors."))?;
+        if Style::all(&paths::styles()).iter().any(|x| x.name == s.name) {
+            return Err(say("同じ名前の絵柄があります。", "A style with this name already exists."));
+        }
+        let to = paths::styles().join(uuid::Uuid::new_v4().simple().to_string());
+        let copy = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&to)?;
+            // 説明を後に置く（途中で止まったものは一覧に出ない）
+            std::fs::copy(&s.file, to.join(Style::WEIGHTS))?;
+            std::fs::copy(from.join(Style::INFO), to.join(Style::INFO)).map(|_| ())
+        };
+        let r = copy().map_err(|e| {
+            let _ = std::fs::remove_dir_all(&to);
+            e.to_string()
+        });
+        self.emit_state();
+        r
+    }
+    pub fn delete_style(&self, name: &str) {
+        for s in Style::all(&paths::styles()).iter().filter(|s| s.name == name) {
+            if let Some(d) = s.file.parent() {
+                recycle(d);
+            }
+        }
+        self.emit_state();
     }
 
     pub fn stop_create(&self) {
@@ -292,7 +335,11 @@ impl MakeTool {
                 "landscape (default) or portrait.",
             ),
         };
-        let parameters = json!({"type": "object", "properties": {"prompt": {"type": "string", "description": what}, "shape": {"type": "string", "description": shape}}, "required": ["prompt"]});
+        let mut parameters = json!({"type": "object", "properties": {"prompt": {"type": "string", "description": what}, "shape": {"type": "string", "description": shape}}, "required": ["prompt"]});
+        let styles: Vec<String> = if kind == MediaKind::Image { Style::all(&paths::styles()).into_iter().take(20).map(|s| s.name).collect() } else { vec![] };
+        if !styles.is_empty() {
+            parameters["properties"]["style"] = json!({"type": "string", "description": format!("A style the user trained. Use it only when the user asks for it by name. One of: {}", styles.join(", "))});
+        }
         // 自分のフォルダに新しく足すだけで、利用者のファイルは変えないので、許可はたずねない
         MakeTool { app, kind, spec: ToolSpec { name: name.into(), description: description.into(), parameters, risk: ToolRisk::Read } }
     }
@@ -320,7 +367,9 @@ impl AgentTool for MakeTool {
                     "portrait" => (896, 1152),
                     _ => (1024, 1024),
                 };
-                (Wanted::Image(ImageRequest::new(p, w, h)), "picture")
+                let mut r = ImageRequest::new(p, w, h);
+                r.style = a["style"].as_str().filter(|s| !s.is_empty()).map(Into::into);
+                (Wanted::Image(r), "picture")
             }
             MediaKind::Video => {
                 let mut r = VideoRequest::new(p);
@@ -364,7 +413,7 @@ mod tests {
     #[test]
     fn lists_what_is_there() {
         let d = tempfile::tempdir().unwrap();
-        let item = |file: &str, date| Item { file: file.into(), prompt: "p".into(), model: "m".into(), width: 1, height: 1, seed: 1, date, seconds: None };
+        let item = |file: &str, date| Item { file: file.into(), prompt: "p".into(), model: "m".into(), width: 1, height: 1, seed: 1, date, seconds: None, style: None };
         for (i, exists) in [(item("a.png", 1), true), (item("b.png", 2), true), (item("gone.png", 3), false)] {
             if exists {
                 std::fs::write(d.path().join(&i.file), b"x").unwrap();

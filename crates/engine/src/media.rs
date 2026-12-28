@@ -5,7 +5,7 @@ use futures::StreamExt;
 use lisorizon_core::config::paths;
 use lisorizon_core::error::APIError;
 use lisorizon_core::governor::Pacer;
-use lisorizon_core::media::{ImageRequest, MediaEvent, MediaFile, MediaKind, MediaModel, VideoRequest};
+use lisorizon_core::media::{ImageRequest, MediaEvent, MediaFile, MediaKind, MediaModel, Style, VideoRequest};
 use lisorizon_core::scheduling::Priority;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -212,8 +212,12 @@ impl MediaMaker {
     pub async fn image(&self, m: &MediaModel, r: &ImageRequest, folder: &Path, name: &str, o: &Order) -> Result<Vec<Made>, APIError> {
         std::fs::create_dir_all(folder).map_err(|e| fail(e.to_string()))?;
         let source = Source::keep(&r.source)?;
+        let style = match &r.style {
+            None => None,
+            Some(n) => Some(Style::all(&paths::styles()).into_iter().find(|s| s.name == *n && s.model == m.id).ok_or_else(|| APIError::new(404, format!("style '{n}' was not found")))?),
+        };
         let mut partial = Partial(if r.count > 1 { (1..=r.count).map(|i| folder.join(format!("{name}-{i}.png"))).collect() } else { vec![folder.join(format!("{name}.png"))] });
-        let made = self.work(m, m.image_job(&(self.models)(), r, Self::seed(r.seed), folder, name, source.as_ref().map(|s| s.0.as_path())), o).await?;
+        let made = self.work(m, m.image_job(&(self.models)(), r, Self::seed(r.seed), folder, name, source.as_ref().map(|s| s.0.as_path()), style.as_ref()), o).await?;
         partial.0.clear();
         Ok(made)
     }
