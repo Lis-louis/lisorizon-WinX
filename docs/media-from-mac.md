@@ -38,3 +38,18 @@
 2. PDF・docx・日本語の文書のフォルダを足し、会話でたずねると、ファイルの名前つきで正しく答えること
 3. 会話のモデルと並べて読み込んでもメモリが足りること。使わないまま時間がたつと降りること
 4. `POST /v1/embeddings`：似た文どうしの内積が、違う文より大きいこと。`dimensions`・`base64` も
+
+---
+
+# 会話の学習（2026-12-29 に追加。これも Windows では動かしていない）
+
+- `train/lisorizon-train.cpp`：補助プログラム。`scripts/build-train.sh` が qvac-fabric b9257（llama.cpp の派生版）を固定して組み立てる
+- `crates/core/src/training.rs`：材料の点検・設定・できたもの。`crates/engine/src/engine.rs`：LoRA を載せて読み込む
+- `app/src/state/training.rs`・`app/ui/train.js`：画面「学習」
+
+## Windows で確かめること
+
+1. `bash scripts/build-train.sh` が通ること（Vulkan）
+2. Qwen3 1.7B 前後のモデルで、口調の例 20〜50 個を学習し、前と後の答えが変わること。「元のモデル+名前」で会話できること
+3. 途中で中止 → 「続きから」で、同じ回から始まること。アプリを閉じても補助プログラムが残らないこと
+4. 使ったメモリ（GPU と PC）を測り、`training.rs` の `memory_gb` の見込みを直すこと

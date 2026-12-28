@@ -128,6 +128,12 @@ pub async fn run(helper: &Path, job: &Value, limit_gb: f64, available: Arc<dyn F
     }))
 }
 
+/// 会話の学習（lisorizon-train）を 1 回動かす。やり取り・見張り・順番待ちは、画像・動画と同じ
+pub async fn train(pool: &Arc<ModelPool>, helper: &Path, job: &Value, need_gb: f64, o: &Order) -> Result<(), APIError> {
+    let _lease = pool.lease_media(need_gb, o.from_app, o.priority, &o.owner).await?;
+    run(helper, job, need_gb * 1.3 + 1.0, pool.policy().available, o.pacer.clone(), o.tell.clone()).await.map(|_| ())
+}
+
 /// 画像・動画を作るところ。画面・API・会話の道具が、同じものを使う
 pub struct MediaMaker {
     pub pool: Arc<ModelPool>,

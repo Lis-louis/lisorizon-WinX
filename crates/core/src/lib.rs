@@ -27,6 +27,7 @@ pub mod scheduling;
 pub mod skills;
 pub mod textcalls;
 pub mod tools;
+pub mod training;
 pub mod updates;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

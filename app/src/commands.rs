@@ -228,6 +228,47 @@ pub fn stop_library(app: S) {
     app.stop_library();
 }
 
+// 学習
+
+#[tauri::command]
+pub fn train_add_files(app: S, files: Vec<String>) {
+    app.train_add_files(files);
+}
+#[tauri::command]
+pub fn train_add_chats(app: S, ids: Vec<uuid::Uuid>) {
+    let chats = ids.into_iter().filter_map(|id| app.store.load(&id)).collect();
+    app.train_add_chats(chats);
+}
+#[tauri::command]
+pub fn train_clear(app: S) {
+    app.train_clear();
+}
+#[tauri::command]
+pub fn train_start(app: S, form: crate::state::training::TrainForm) -> Result<(), String> {
+    app.inner().train_start(form)
+}
+#[tauri::command]
+pub fn train_resume(app: S) {
+    app.inner().train_resume();
+}
+#[tauri::command]
+pub fn train_discard(app: S) {
+    app.train_discard();
+}
+#[tauri::command]
+pub fn train_stop(app: S) {
+    app.train_stop();
+}
+#[tauri::command]
+pub fn train_samples(app: S, model: String) -> Vec<crate::state::training::Compared> {
+    app.train_samples(&model)
+}
+#[tauri::command]
+pub async fn train_delete(app: S<'_>, model: String) -> Result<(), String> {
+    app.inner().train_delete(&model).await;
+    Ok(())
+}
+
 // 画像・動画をつくる
 
 #[tauri::command]

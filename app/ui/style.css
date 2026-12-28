@@ -365,11 +365,11 @@ body.generating .msg-actions { visibility: hidden; }
 
 /* 画像・動画をつくる */
 [hidden] { display: none !important; }
-#nav-create { display: flex; align-items: center; gap: 8px; margin: 0 8px 4px; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent; text-align: left; }
-#nav-create .i { color: var(--accent); }
-#nav-create:hover { background: var(--hover); }
-#nav-create.on { background: var(--select); }
-#create { flex: 1; overflow-y: auto; }
+#nav-create, #nav-train { display: flex; align-items: center; gap: 8px; margin: 0 8px 4px; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent; text-align: left; }
+#nav-create .i, #nav-train .i { color: var(--accent); }
+#nav-create:hover, #nav-train:hover { background: var(--hover); }
+#nav-create.on, #nav-train.on { background: var(--select); }
+#create, #train { flex: 1; overflow-y: auto; }
 .create-in { max-width: 820px; margin: 0 auto; padding: 28px; display: flex; flex-direction: column; gap: 18px; }
 .create-in h1 { font-size: 19px; font-weight: 600; margin: 0; }
 .make-tabs { display: inline-flex; align-self: flex-start; background: var(--quaternary); border-radius: 8px; padding: 2px; }
@@ -391,6 +391,17 @@ body.generating .msg-actions { visibility: hidden; }
 .tile { position: relative; border: 0; padding: 0; background: var(--quaternary); border-radius: 12px; overflow: hidden; aspect-ratio: 1; }
 .tile canvas { width: 100%; height: 100%; display: block; }
 .tile .play { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 34px; text-shadow: 0 1px 8px rgba(0, 0, 0, .6); }
+.create-in > p { margin: 0; line-height: 1.6; }
+.train-row { display: grid; grid-template-columns: 170px 1fr; gap: 12px; align-items: center; }
+.train-row textarea { font-size: 13px; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.train-two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 6px; line-height: 1.5; }
+.train-chart { width: 100%; height: 130px; }
+.train-chart polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.train-chart .a { stroke: var(--accent); }
+.train-chart .b { stroke: var(--pink, #e0457b); stroke-dasharray: 5 4; }
+.picker { width: min(520px, 92vw); max-height: 80vh; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.picker h2, .picker p { margin: 0; }
+.picker-list { flex: 1; min-height: 160px; overflow-y: auto; }
 .viewer { width: min(860px, 92vw); max-height: 92vh; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .viewer .stage { flex: 1; min-height: 0; display: flex; justify-content: center; }
 .viewer img, .viewer video { max-width: 100%; max-height: 66vh; border-radius: 8px; }

@@ -1,13 +1,17 @@
 // 「画像・動画をつくる」画面。上に頼み、下に作ったもの
 
-let page = 'chat'; // 'chat' | 'create'
+let page = 'chat'; // 'chat' | 'create' | 'train'
 const make = { video: false, prompt: '', image: '1024x1024', clip: '832x480', count: 1, seconds: 2, seed: '', source: null, problem: null };
 
 function goto(p) {
   if (page === p) return;
   page = p;
-  $('create').hidden = p !== 'create';
-  for (const id of ['toolbar', 'scroll', 'bottom']) $(id).hidden = p === 'create';
+  for (const id of ['create', 'train']) $(id).hidden = p !== id;
+  for (const id of ['toolbar', 'scroll', 'bottom']) $(id).hidden = p !== 'chat';
+  if (p === 'train') {
+    trainKey = '';
+    renderTrain();
+  }
   if (p === 'create') {
     createKey = '';
     renderCreate();

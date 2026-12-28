@@ -285,6 +285,10 @@ pub enum MediaEvent {
     /// 1 ステップ終わって待っている。「go」を送るまで進まない（この間に PC を休ませる）
     Wait,
     Saved { path: PathBuf, seed: i64 },
+    /// 学習：この回での外れ具合（学んだ例・学習に使っていない例）
+    Metric { step: u32, loss: f64, check: Option<f64> },
+    /// 学習：同じ質問への、前と後の答え
+    Sample { question: String, before: String, after: String },
     Done,
     Failed(String),
 }
@@ -297,6 +301,11 @@ impl MediaEvent {
             "progress" => MediaEvent::Progress { stage: j["stage"].as_str().unwrap_or("").into(), done: n("done"), total: n("total") },
             "wait" => MediaEvent::Wait,
             "saved" => MediaEvent::Saved { path: j["path"].as_str()?.into(), seed: j["seed"].as_i64().unwrap_or(0) },
+            "metric" => MediaEvent::Metric { step: n("step"), loss: j["loss"].as_f64().unwrap_or(0.0), check: j["check"].as_f64() },
+            "sample" => {
+                let s = |k: &str| j[k].as_str().unwrap_or("").to_string();
+                MediaEvent::Sample { question: s("question"), before: s("before"), after: s("after") }
+            }
             "done" => MediaEvent::Done,
             "error" => MediaEvent::Failed(j["message"].as_str().unwrap_or("unknown error").into()),
             _ => return None,

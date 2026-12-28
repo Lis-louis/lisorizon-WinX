@@ -6,6 +6,7 @@
       "../THIRD_PARTY_LICENSES.txt": "THIRD_PARTY_LICENSES.txt",
       "bundle/bin/lisorizon.exe": "bin/lisorizon.exe",
       "bundle/lisorizon-media.exe": "lisorizon-media.exe",
+      "bundle/lisorizon-train.exe": "lisorizon-train.exe",
       "bundle/msvcp140.dll": "msvcp140.dll",
       "bundle/vcruntime140.dll": "vcruntime140.dll",
       "bundle/vcruntime140_1.dll": "vcruntime140_1.dll",

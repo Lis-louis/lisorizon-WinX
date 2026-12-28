@@ -27,6 +27,10 @@ cp /c/Windows/System32/vulkan-1.dll "$stage/"
 bash scripts/build-media.sh
 cp "C:/lzw-media/build/lisorizon-media.exe" "$stage/"
 
+# 会話の学習の補助プログラム
+bash scripts/build-train.sh
+cp "C:/lzw-train/build/lisorizon-train.exe" "$stage/"
+
 python scripts/licenses.py
 
 cd app

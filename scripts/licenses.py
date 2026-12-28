@@ -38,6 +38,27 @@ def media_licenses():
     return out
 
 
+# scripts/build-train.sh が取ってくる場所
+TRAIN = os.environ.get("FABRIC_DIR", "C:/lzw-train/fabric")
+
+
+def train_licenses():
+    """会話の学習の補助プログラムに入る、qvac-fabric（llama.cpp の派生版）とその部品のライセンス文"""
+    if not os.path.isdir(TRAIN):
+        sys.exit(f"{TRAIN} がありません。先に scripts/build-train.sh を動かしてください")
+    out = []
+    for top in (".", "licenses", "vendor"):
+        for folder, below, names in sorted(os.walk(os.path.join(TRAIN, top))):
+            if top == ".":
+                below.clear()
+            for n in sorted(names):
+                if n.upper().startswith(("LICENSE", "COPYING")):
+                    p = os.path.join(folder, n)
+                    where = os.path.relpath(p, TRAIN).replace(os.sep, "/")
+                    out += ["", "", f"qvac-fabric/{where}", "-" * 72, open(p, encoding="utf-8", errors="replace").read().strip()]
+    return out
+
+
 def main():
     meta = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"], cwd=ROOT))
@@ -82,7 +103,7 @@ def main():
         "WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.",
         "Source: https://github.com/KhronosGroup/Vulkan-Loader",
     ]
-    out += media_licenses()
+    out += media_licenses() + train_licenses()
     seen = set()
     for p in pkgs:
         d = os.path.dirname(p["manifest_path"])

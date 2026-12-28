@@ -116,6 +116,15 @@ Add folders in Settings → Library. When you ask about them in a chat, the AI s
 - It reads text, PDF, Word (docx), CSV, web pages and code. Scanned PDFs and hidden files are not read
 - Changed files are read again automatically when the AI searches
 
+### Training a model on how to answer
+
+Open Training in the sidebar, add examples (a JSONL file, or chats you pick), and a small add-on (LoRA) learns that style. The original model is not changed. When it finishes, the app shows answers from before and after, and the result appears in your models as "base model+name".
+
+- At least 10 examples; 50 or more work best. One tenth is held out to notice over-training, and the best point is kept
+- You can stop and continue later. Chats wait while training runs, and the protections apply
+- Llama, Qwen3, Qwen3.5, Gemma 3 and Gemma 4 models can be trained
+- Examples and results stay on this PC. For facts and documents, use Settings → Library instead
+
 ### Creating images and videos
 
 Click **Create** at the top of the sidebar. The first time, download the model there. An interrupted download continues where it left off.
@@ -335,6 +344,7 @@ crates/core/     protection rules, settings, conversations, agent, tools, sandbo
 crates/engine/   runs AI with llama.cpp, sensors, the OpenAI-compatible API server
 crates/procs/    lists running programs, their memory, and closes them (for freeing memory)
 app/             the app (Tauri); the UI is in app/ui
+train/           LoRA training helper, built on qvac-fabric (a llama.cpp fork)
 media/           image and video helper, built on stable-diffusion.cpp
 cli/             the CLI (the lisorizon command)
 scripts/         build and packaging tools

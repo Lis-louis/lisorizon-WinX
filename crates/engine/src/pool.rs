@@ -528,7 +528,7 @@ impl ModelPool {
                     let limit = self.context_limit(name, TaskKind::Work);
                     let n_ctx = limit + MAX_OUTPUT / 2;
                     let want_vision = (p.vision)(name).unwrap_or(true);
-                    let opts = LoadOptions { name: name.to_string(), path: info.path.clone(), mmproj: if want_vision { info.mmproj.clone() } else { None }, gpu: p.gpu, n_ctx };
+                    let opts = LoadOptions { name: name.to_string(), path: info.path.clone(), mmproj: if want_vision { info.mmproj.clone() } else { None }, adapter: info.adapter.clone(), gpu: p.gpu, n_ctx };
                     let mut result = Engine::load(opts.clone(), self.gate.clone(), cancel.clone()).await;
                     let alive = || !cancel.load(Ordering::SeqCst) && self.state.lock().slots.contains_key(name);
                     // 読み込めなかったら（メモリの少ない PC・GPU のメモリが足りないとき）：

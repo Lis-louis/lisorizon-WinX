@@ -35,7 +35,7 @@ async fn main() {
     println!("model: {} ({:.2} GB) mmproj: {:?}", m.name, m.gb, m.mmproj);
     println!("gpu available: {}", lisorizon_engine::engine::gpu_available());
     let t = Instant::now();
-    let opts = LoadOptions { name: m.name.clone(), path: m.path.clone(), mmproj: m.mmproj.clone(), gpu: true, n_ctx: 8192 };
+    let opts = LoadOptions { name: m.name.clone(), path: m.path.clone(), mmproj: m.mmproj.clone(), adapter: None, gpu: true, n_ctx: 8192 };
     let engine = Engine::load(opts, PriorityGate::new(), Arc::new(AtomicBool::new(false))).await.expect("load");
     println!("loaded in {:.1}s, vision: {}", t.elapsed().as_secs_f64(), engine.vision);
 

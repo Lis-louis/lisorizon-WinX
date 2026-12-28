@@ -2,6 +2,7 @@
 
 use futures::StreamExt;
 use lisorizon_core::error::APIError;
+use lisorizon_core::training::AdapterInfo;
 use parking_lot::Mutex;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -20,6 +21,9 @@ pub struct ModelInfo {
     /// 画像を読む部品
     pub mmproj: Option<PathBuf>,
     pub gb: f64,
+    /// 学習した追加分（LoRA）。元のモデルと一緒に読み込む
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<PathBuf>,
 }
 
 fn multipart(name: &str) -> Option<(String, u32, u32)> {
@@ -84,6 +88,7 @@ fn in_folder(dir: &Path) -> Vec<ModelInfo> {
             path: first,
             mmproj: mmproj.clone(),
             gb: parts.iter().map(|p| size(p)).sum::<u64>() as f64 / 1_073_741_824.0,
+            adapter: None,
         })
         .collect()
 }
@@ -125,6 +130,20 @@ pub fn scan(folder: &Path) -> Vec<ModelInfo> {
     found.retain(|m| seen.insert(m.name.clone()));
     found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     found
+}
+
+/// 学習した追加分を、「元のモデル＋名前」のモデルとして足す。元が無いか、学習したときから変わっていれば出さない
+pub fn with_adapters(mut list: Vec<ModelInfo>, folder: &Path) -> Vec<ModelInfo> {
+    let mut marks = std::collections::HashMap::new();
+    for (a, dir) in AdapterInfo::all(folder) {
+        let Some(b) = list.iter().find(|m| m.name == a.base && m.adapter.is_none()).cloned() else { continue };
+        let mark = marks.entry(b.path.clone()).or_insert_with(|| AdapterInfo::fingerprint(&b.path));
+        if mark.as_ref() == Some(&a.fingerprint) && !list.iter().any(|m| m.name == a.model()) {
+            list.push(ModelInfo { name: a.model(), adapter: Some(dir.join(AdapterInfo::WEIGHTS)), ..b });
+        }
+    }
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    list
 }
 
 // MARK: Hugging Face
@@ -356,7 +375,7 @@ mod tests {
 
     #[test]
     fn tells_embedding_models() {
-        let m = |n: &str| ModelInfo { name: n.into(), path: PathBuf::from("x.gguf"), mmproj: None, gb: 1.0 }.is_embedding();
+        let m = |n: &str| ModelInfo { name: n.into(), path: PathBuf::from("x.gguf"), mmproj: None, gb: 1.0, adapter: None }.is_embedding();
         assert!(m("Qwen3-Embedding-0.6B-GGUF") && m("nomic-embed-text-v1.5-GGUF") && m("bge-m3-GGUF"));
         assert!(!m("gemma-4-E2B-it-GGUF") && !m("bge-reranker-v2-m3-GGUF"));
     }

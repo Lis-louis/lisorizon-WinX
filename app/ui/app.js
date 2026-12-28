@@ -61,6 +61,7 @@ function staticTexts() {
   $('mic').title = L('声で入力（Windows の音声入力。Win+H でも使えます）', 'Voice typing (Windows voice typing; Win+H also works)');
   $('options').title = L('この会話の設定', 'Options for this conversation');
   $('nav-create').querySelector('span').textContent = L('画像・動画をつくる', 'Create');
+  $('nav-train').querySelector('span').textContent = L('学習', 'Training');
   $('model-menu').title = L('会話で使うモデル', 'The model for this chat');
 }
 
@@ -75,6 +76,7 @@ function render() {
   renderApproval();
   renderComposer();
   renderCreate();
+  renderTrain();
 }
 
 const isWork = () => C && C.mode === 'work';
@@ -100,6 +102,7 @@ function renderSidebar() {
   list.classList.toggle('disabled', S.generating);
   list.inert = S.generating;
   $('nav-create').classList.toggle('on', page === 'create');
+  $('nav-train').classList.toggle('on', page === 'train');
   const held = list.contains(document.activeElement) && document.activeElement.getAttribute('data-id');
   list.replaceChildren();
   const projects = S.config.projects || [];
@@ -719,6 +722,7 @@ document.addEventListener('contextmenu', (e) => {
 });
 
 $('nav-create').addEventListener('click', () => goto('create'));
+$('nav-train').addEventListener('click', () => goto('train'));
 
 // MARK: 知らせ
 

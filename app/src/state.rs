@@ -124,6 +124,7 @@ pub struct Ui {
     pub library: lisorizon_core::library::Summary,
     pub library_progress: Option<(usize, usize)>,
     pub library_problem: Option<String>,
+    pub training: training::Desk,
     allowed: HashMap<Uuid, HashSet<String>>,
     swap_halt_since: Option<Instant>,
     guard: MemoryGuard,
@@ -158,6 +159,9 @@ pub struct App {
     pub embedders: Arc<Embedders>,
     index: tokio::sync::Mutex<lisorizon_core::library::Library>,
     library_stop: std::sync::atomic::AtomicBool,
+    train_stop: Mutex<Option<Arc<Notify>>>,
+    /// 学習のメモリの見込みに使うモデルの形（毎回ファイルを読まないように）
+    train_shapes: Mutex<HashMap<PathBuf, Option<(u64, u64, u64)>>>,
     pub governor: Arc<Governor>,
     pub store: ConversationStore,
     pub memory: Arc<MemoryStore>,
@@ -183,6 +187,7 @@ pub struct App {
 
 pub mod create;
 pub mod library;
+pub mod training;
 mod reclaim;
 mod schedule;
 
@@ -242,6 +247,7 @@ impl App {
             library: index.summary(),
             library_progress: None,
             library_problem: None,
+            training: Default::default(),
             allowed: HashMap::new(),
             swap_halt_since: None,
             closing: false,
@@ -265,6 +271,8 @@ impl App {
             embedders,
             index: tokio::sync::Mutex::new(index),
             library_stop: Default::default(),
+            train_stop: Mutex::new(None),
+            train_shapes: Default::default(),
             governor,
             store,
             memory,
@@ -300,6 +308,7 @@ impl App {
             });
         }
         app.governor.start();
+        app.refresh_training();
         app.refresh();
         app.reload_list();
         *app.config_stamp.lock() = stamp(&paths::config());
@@ -770,6 +779,7 @@ impl App {
         // 埋め込みのモデルは会話に使えないので、別に持つ
         let (embed, list): (Vec<ModelInfo>, Vec<ModelInfo>) = models::scan(&self.folder()).into_iter().partition(|m| m.is_embedding());
         self.embedders.set_catalog(embed);
+        let list = models::with_adapters(list, &training::folder());
         self.pool.set_catalog(list.clone());
         self.ui.lock().models = list;
     }
@@ -1748,12 +1758,13 @@ impl App {
         self.downloader.cancel();
         self.stop_create();
         self.stop_library();
+        self.train_stop();
         self.mcp.stop_all().await;
         for _ in 0..600 {
             // 鍵は待つ前に必ず放す
             let quiet = {
                 let ui = self.ui.lock();
-                ui.loading_name.is_none() && ui.making.is_none()
+                ui.loading_name.is_none() && ui.making.is_none() && !self.training_busy()
             };
             if quiet {
                 break;
@@ -1869,6 +1880,7 @@ impl App {
         let mut v = v;
         v["serverOn"] = json!(server_on);
         v["create"] = self.create_json();
+        v["training"] = self.training_json();
         {
             let ui = self.ui.lock();
             v["making"] = json!(ui.making);

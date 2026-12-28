@@ -83,6 +83,8 @@ pub struct LoadOptions {
     pub path: PathBuf,
     /// 画像を読む部品（mmproj）。None なら文だけ
     pub mmproj: Option<PathBuf>,
+    /// 学習した追加分（LoRA）
+    pub adapter: Option<PathBuf>,
     pub gpu: bool,
     /// 会話の記憶の大きさ（字句数）
     pub n_ctx: u32,
@@ -273,7 +275,7 @@ fn worker(opts: LoadOptions, cancel: Arc<AtomicBool>, rx: std_mpsc::Receiver<Cmd
         mp = mp.with_devices(&[]).unwrap_or_else(|_| LlamaModelParams::default().with_n_gpu_layers(0));
     }
     mp = mp.with_progress_callback(move |_| !c.load(Ordering::SeqCst));
-    let model = match LlamaModel::load_from_file(b, &opts.path, &mp) {
+    let mut model = match LlamaModel::load_from_file(b, &opts.path, &mp) {
         Ok(m) => m,
         Err(e) => {
             let msg = if cancel.load(Ordering::SeqCst) { "cancelled".to_string() } else { format!("could not load the model: {e}") };
@@ -281,6 +283,15 @@ fn worker(opts: LoadOptions, cancel: Arc<AtomicBool>, rx: std_mpsc::Receiver<Cmd
             return;
         }
     };
+    // 学習した追加分。中身はモデルが持ち、モデルと一緒に片付く
+    let mut adapter = match opts.adapter.as_ref().map(|p| model.lora_adapter_init(p)).transpose() {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = ready.send(Err(anyhow::anyhow!("could not load what this model learned: {e}")));
+            return;
+        }
+    };
+    let model = model;
     let wanted = opts.n_ctx.clamp(512, model.n_ctx_train().max(512));
     let vision_wanted = opts.mmproj.is_some();
     let batch = if vision_wanted { 2048 } else { 512 };
@@ -315,6 +326,12 @@ fn worker(opts: LoadOptions, cancel: Arc<AtomicBool>, rx: std_mpsc::Receiver<Cmd
         let _ = ready.send(Err(anyhow::anyhow!(if cancel.load(Ordering::SeqCst) { "cancelled".to_string() } else { last })));
         return;
     };
+    if let Some(a) = adapter.as_mut() {
+        if let Err(e) = ctx.lora_adapter_set(a, 1.0) {
+            let _ = ready.send(Err(anyhow::anyhow!("could not use what this model learned: {e}")));
+            return;
+        }
+    }
     let mut mtmd = None;
     if let Some(p) = &opts.mmproj {
         let params = MtmdContextParams { use_gpu: opts.gpu, print_timings: false, n_threads: threads(), ..Default::default() };
