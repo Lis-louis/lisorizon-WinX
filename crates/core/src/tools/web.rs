@@ -1,8 +1,10 @@
 //! Web で調べる。設定でオンにしたときだけ道具として出す
 
 use super::basic::s;
+use crate::access::WebRequest;
 use crate::agent::{tool_err, AgentTool, ToolContext, ToolError, ToolOutput, ToolRisk, ToolSpec};
 use crate::config::{SearchProvider, Web as WebConfig};
+use crate::error::APIError;
 use crate::lang::say;
 use async_trait::async_trait;
 use regex::Regex;
@@ -227,6 +229,47 @@ pub async fn search(q: &str, cfg: &WebConfig) -> Result<Vec<Hit>, ToolError> {
     }
 }
 
+/// ページの文字。役所などのページには Shift_JIS・EUC-JP のものがあるので、書いてある文字コードで読む
+fn decode(d: &[u8], content_type: &str) -> String {
+    if let Ok(s) = std::str::from_utf8(d) {
+        return s.to_string();
+    }
+    let head = format!("{content_type}\n{}", String::from_utf8_lossy(&d[..d.len().min(2048)]));
+    let name = Regex::new(r#"(?i)charset\s*=\s*["']?([A-Za-z0-9_\-]+)"#).ok().and_then(|re| re.captures(&head).map(|c| c[1].to_string()));
+    match name.and_then(|n| encoding_rs::Encoding::for_label(n.as_bytes())) {
+        Some(e) => e.decode(d).0.to_string(),
+        None => String::from_utf8_lossy(d).to_string(),
+    }
+}
+
+/// ページの、読める文
+async fn page(url: &Url) -> Result<String, ToolError> {
+    let (d, ty) = get(url, &[], 3 * 1024 * 1024).await?;
+    let body = decode(&d, &ty);
+    let text = if ty.contains("html") || body.chars().take(500).collect::<String>().to_lowercase().contains("<html") { text_from_html(&body) } else { body };
+    Ok(text.chars().take(20_000).collect())
+}
+
+/// API からの頼みに答える。アプリの中の道具と同じ設定（切ってあれば断る）・同じ住所の検査を使う
+pub async fn answer(r: WebRequest, cfg: &WebConfig) -> Result<Value, APIError> {
+    if !cfg.enabled {
+        let mut e = APIError::new(403, "web access is turned off in lisorizon settings");
+        e.code = Some(APIError::WEB_DISABLED.into());
+        return Err(e);
+    }
+    let bad = |e: ToolError| APIError::new(502, e.0);
+    match r {
+        WebRequest::Search(q) => {
+            let hits = search(&q, cfg).await.map_err(bad)?;
+            Ok(json!({"results": hits.iter().map(|h| json!({"title": h.title, "url": h.url, "snippet": h.snippet})).collect::<Vec<_>>()}))
+        }
+        WebRequest::Fetch(u) => {
+            let url = Url::parse(&u).ok().filter(is_public).ok_or_else(|| APIError::new(400, "only public http(s) addresses can be opened"))?;
+            Ok(json!({"url": u, "text": page(&url).await.map_err(bad)?}))
+        }
+    }
+}
+
 pub struct WebSearchTool(ToolSpec);
 impl Default for WebSearchTool {
     fn default() -> Self {
@@ -277,10 +320,7 @@ impl AgentTool for WebFetchTool {
     }
     async fn run(&self, a: &Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let Some(u) = s(a, "url").and_then(|u| Url::parse(u).ok()) else { return tool_err("url is required.") };
-        let (d, ty) = get(&u, &[], 3 * 1024 * 1024).await?;
-        let body = String::from_utf8_lossy(&d).to_string();
-        let text = if ty.contains("html") || body.chars().take(500).collect::<String>().to_lowercase().contains("<html") { text_from_html(&body) } else { body };
-        Ok(ToolOutput::new(text.chars().take(20_000).collect::<String>()))
+        Ok(ToolOutput::new(page(&u).await?))
     }
 }
 
@@ -299,6 +339,27 @@ mod tests {
         assert!(!p("http://[::ffff:127.0.0.1]/"));
         assert!(!p("file:///C:/Windows/win.ini"));
         assert!(!p("http://printer/"));
+    }
+
+    #[test]
+    fn reads_japanese_encodings() {
+        // 統計①（①は Windows の拡張）
+        assert_eq!(decode(&[0x93, 0x9D, 0x8C, 0x76, 0x87, 0x40], "text/html; charset=Shift_JIS"), "統計①");
+        assert!(decode(&[b"<meta charset=\"euc-jp\">".as_slice(), &[0xC5, 0xFD, 0xB7, 0xD7]].concat(), "text/html").ends_with("統計"));
+        assert_eq!(decode("統計".as_bytes(), "text/html; charset=Shift_JIS"), "統計");
+    }
+
+    /// API から Web を使う頼み。ネットにはつながない
+    #[test]
+    fn api_requests_follow_the_settings() {
+        let run = |r, cfg: &WebConfig| futures::executor::block_on(answer(r, cfg)).unwrap_err();
+        let mut cfg = WebConfig { enabled: false, ..Default::default() };
+        let e = run(WebRequest::Search("x".into()), &cfg);
+        assert_eq!((e.status, e.code.as_deref()), (403, Some("web_disabled")));
+        cfg.enabled = true;
+        for u in ["http://127.0.0.1:8081/v1/models", "http://192.168.1.1/", "file:///C:/Windows/win.ini", "http://printer/", "x"] {
+            assert_eq!(run(WebRequest::Fetch(u.into()), &cfg).status, 400, "{u}");
+        }
     }
 
     #[test]

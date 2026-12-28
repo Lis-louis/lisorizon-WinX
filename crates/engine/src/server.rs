@@ -44,6 +44,8 @@ pub struct ServerContext {
     pub memory: Arc<dyn Fn() -> futures::future::BoxFuture<'static, Value> + Send + Sync>,
     /// 登録したものを閉じてメモリを空ける（要る GB。None なら登録したものを全部）
     pub reclaim: Arc<dyn Fn(Option<f64>) -> futures::future::BoxFuture<'static, Value> + Send + Sync>,
+    /// Web を探す・ページを読む（設定で切ってあれば断る）
+    pub web: Arc<dyn Fn(access::WebRequest) -> futures::future::BoxFuture<'static, Result<Value, APIError>> + Send + Sync>,
 }
 
 struct Shared {
@@ -229,6 +231,11 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
             }
             let need = access::reclaim_need(&body)?;
             Ok(json_response((s.ctx.reclaim)(need).await))
+        }
+        ("POST", "/api/v1/web/search") | ("POST", "/api/v1/web/fetch") => {
+            let req = if path.ends_with("search") { access::WebRequest::search(&body) } else { access::WebRequest::fetch(&body) }?;
+            let _ticket = s.admission.enter(&caller.owner())?;
+            Ok(json_response((s.ctx.web)(req).await?))
         }
         _ => Err(APIError::new(404, "not found")),
     }

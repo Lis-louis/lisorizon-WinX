@@ -209,6 +209,8 @@ http://127.0.0.1:8081/v1
 | `POST /api/v1/models/pull` | Hugging Face からモデルを取る（`{"model": "作者/名前[:量子化]"}`。進み具合は status の `download`） |
 | `GET /api/v1/memory` | 空いているメモリと、「閉じてよい一覧」に登録したもののうち動いているもの |
 | `POST /api/v1/memory/reclaim` | 「閉じてよい一覧」に登録したものを閉じてメモリを空ける（`{"need_gb": 2}` で要る分だけ。書かなければ全部）。ほかのアプリは閉じない |
+| `POST /api/v1/web/search` | 設定で選んだ検索で Web を探す（`{"query": "..."}` → `results` に `title`・`url`・`snippet`）。設定で Web を切ってあるときは 403 `web_disabled` |
+| `POST /api/v1/web/fetch` | 公開されている Web のページを文で返す（`{"url": "https://..."}` → `text`）。この PC の中や家のネットワークの住所は断る |
 
 ```powershell
 curl.exe http://127.0.0.1:8081/v1/chat/completions `
