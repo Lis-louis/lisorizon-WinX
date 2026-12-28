@@ -25,6 +25,7 @@ The Windows version of [lisorizon-MLX](https://github.com/Lis-louis/lisorizon-ML
 - **Always on**: choose from three protection levels. The minimum protection can't be turned off
 - **Chat**: talk with an AI running on your PC. Conversations are saved, searchable, and can be resumed
 - **Agent**: the AI uses tools to help with everyday tasks — calculations, organizing files, searching the web. It always asks before changing anything
+- **Create images and short videos**: make images from text, change an image you have, or make a short silent clip, entirely on your PC. From its own screen, in a chat, or over the API
 - **Work mode**: pick a folder and the AI reads and edits files there and runs commands. Commands run in a sandbox (a Windows AppContainer)
 - **Context sized to memory**: the context limit comes from memory and the model, and is larger for work. Near the limit, earlier messages are summarized
 - **CLI**: chat, work and manage models from a terminal with `lisorizon`. It goes through the app's API, so protection still applies
@@ -98,12 +99,25 @@ With a model that supports tool calling (Gemma 4, Qwen3 and others), the AI can 
 | Clipboard | Read and set | Asks |
 | Web | Search and read pages (off by default) | Turning it on counts as permission |
 | Remember | Remember things about you for later conversations | Always asks |
+| Create images | Makes a new image and shows it in the chat (only when an image model is installed) | Doesn't ask |
+| Create videos | Makes a short clip and shows it in the chat (only when a video model is installed) | Doesn't ask |
 | MCP | External tools you add in Settings | Asks unless marked read-only |
 
 - In normal chats, the AI can read and write only in the folders added in Settings → Agent
 - Choose what runs without asking: "Always ask (recommended)", "Auto-approve file edits" or "Full auto". You can change it per conversation
 - Each tool use leaves a record in the conversation (with the diff for edits)
 - The Mac app's Calendar and Reminders tools aren't available on Windows
+
+### Creating images and videos
+
+Click **Create** at the top of the sidebar. The first time, download the model there. An interrupted download continues where it left off.
+
+- **Images**: [FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (7 GB, Apache-2.0). Describe the image, choose a shape and how many, and click **Create** (Ctrl+Enter). Add a **Source Image** to have it changed as you describe
+- **Videos**: [FastWan2.2 5B](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers) (7.9 GB). It makes silent clips of 1 to 5 seconds at 832×480 or 1280×704, from text or starting from an image. English descriptions work best
+- Right-click a result to reuse its settings, use it as a source, animate it, or move it to the Recycle Bin
+- Results are saved in `%LOCALAPPDATA%\lisorizon-winX\media`, with a metadata mark that they were made by AI. Nothing is sent outside your PC
+- Chat models are unloaded when memory is needed, and chats wait until it finishes. The same protection applies between steps, and it stops if it needs much more memory than expected
+- Speed and memory use on Windows GPUs have not been measured yet
 
 ### Work mode
 
@@ -203,6 +217,11 @@ http://127.0.0.1:8081/v1
 |---|---|
 | `GET /v1/models` | Available models (`loaded` tells whether one is loaded) |
 | `POST /v1/chat/completions` | Chat (`stream`, `tools` and images supported) |
+| `POST /v1/images/generations` | Makes images with an image model (OpenAI format; returns base64 PNG) |
+| `POST /v1/videos` | Starts making a video and returns at once (OpenAI format) |
+| `GET /v1/videos`, `GET /v1/videos/{id}` | Your app's videos, and the status of one |
+| `GET /v1/videos/{id}/content` | The finished video (MP4) |
+| `DELETE /v1/videos/{id}` | Stops or deletes a video |
 | `GET /api/v1/status` | Protection, per-model state, queue length |
 | `POST /api/v1/models/load` | Load a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unload a model (all of them without `model`) |
@@ -222,6 +241,10 @@ curl.exe http://127.0.0.1:8081/v1/chat/completions `
 - **Simultaneous requests**: replies are generated one at a time (so they don't fight over the GPU). Waiting requests run by priority, then in arrival order
 - **Tool calls**: `tools` and `tool_choice` (`auto` or `none`). `tool_calls` in replies and `role: "tool"` results use the OpenAI format
 - **Images**: put a data: URL (base64 PNG, JPEG, WebP or GIF, up to 20 MB each) in `image_url`. Files on this PC and images on the web aren't read. Only models loaded with image support can use them
+- **Creating images**: `prompt`, `size` (`"1024x1024"`; each side 256 to 1536 in steps of 16, up to 1,048,576 pixels in total), `n` (1 to 4), and `model` if you want to name it.
+  Two additions to the OpenAI format: `seed` (the same seed makes the same image) and `image` (a data URL to change). Only `b64_json` and PNG are supported. The app needs permission to load models. Images made over the API are not kept on this PC
+- **Creating videos**: `prompt`, `seconds` (1 to 5), `size` (`832x480`, `480x832`, `1280x704` or `704x1280`), `seed`, `model`, and `input_reference` (a `data:` URL of a PNG or JPEG to start from). Poll `GET /v1/videos/{id}` until `status` is `completed` (or `failed`), then get `/content`.
+  An app sees only its own videos, can have up to 4 waiting, and finished videos are deleted after 1 hour. To get the models over the API, pull `FLUX.2-klein-4B` or `FastWan2.2-TI2V-5B`
 - **Reasoning**: `reasoning_effort` (`low`, `medium`, `high`) and `chat_template_kwargs` (for example `{"enable_thinking": false}`) are passed to the model's template. With `stream`, reasoning comes back in `reasoning_content`
 - **Context**: the limit comes from the model and memory (status `context`). Going over returns a 400 with `code` `context_length_exceeded`.
   Add `"lisorizon_task": "chat"` to use the smaller limit for normal chats
@@ -303,6 +326,7 @@ crates/core/     protection rules, settings, conversations, agent, tools, sandbo
 crates/engine/   runs AI with llama.cpp, sensors, the OpenAI-compatible API server
 crates/procs/    lists running programs, their memory, and closes them (for freeing memory)
 app/             the app (Tauri); the UI is in app/ui
+media/           image and video helper, built on stable-diffusion.cpp
 cli/             the CLI (the lisorizon command)
 scripts/         build and packaging tools
 assets/          icon and the lisorizon logo

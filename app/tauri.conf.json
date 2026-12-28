@@ -17,7 +17,7 @@
         "dragDropEnabled": true
       }
     ],
-    "security": { "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: asset:; style-src 'self' 'unsafe-inline'" }
+    "security": { "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: asset:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'" }
   },
   "bundle": {
     "active": true,

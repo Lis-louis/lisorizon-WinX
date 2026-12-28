@@ -19,6 +19,7 @@ use lisorizon_core::scheduling::{self as sched, Priority};
 use lisorizon_core::tools::{self, mcp::MCPHub};
 use lisorizon_core::updates::{self, Release};
 use lisorizon_engine::local::LocalModelClient;
+use lisorizon_engine::media::{bundled_helper, MediaMaker};
 use lisorizon_engine::models::{self, Downloader, ModelInfo};
 use lisorizon_engine::sensors::SensorReader;
 use lisorizon_engine::server::{APIServer, ServerContext};
@@ -49,6 +50,8 @@ struct Shared {
     auto_load: bool,
     vision: HashMap<String, bool>,
     download: Value,
+    /// モデルのフォルダ
+    folder: PathBuf,
 }
 
 /// 小さな覚え書き（前に確かめた時刻・知らせた版）
@@ -112,6 +115,10 @@ pub struct Ui {
     pub update_ready: Option<PathBuf>,
     pub update_downloading: bool,
     pub settings_tab: String,
+    // 画像・動画をつくる（state/create.rs）
+    pub making: Option<create::Making>,
+    pub items: Vec<create::Item>,
+    pub create_error: Option<String>,
     allowed: HashMap<Uuid, HashSet<String>>,
     swap_halt_since: Option<Instant>,
     guard: MemoryGuard,
@@ -141,6 +148,8 @@ enum ConvEvent {
 pub struct App {
     pub handle: AppHandle,
     pub pool: Arc<ModelPool>,
+    pub media: Arc<MediaMaker>,
+    make_stop: Mutex<Option<Arc<Notify>>>,
     pub governor: Arc<Governor>,
     pub store: ConversationStore,
     pub memory: Arc<MemoryStore>,
@@ -164,6 +173,7 @@ pub struct App {
     me: Mutex<std::sync::Weak<App>>,
 }
 
+pub mod create;
 mod reclaim;
 mod schedule;
 
@@ -216,6 +226,9 @@ impl App {
             update_ready: None,
             update_downloading: false,
             settings_tab: "general".into(),
+            making: None,
+            items: create::list_items(&paths::media()),
+            create_error: None,
             allowed: HashMap::new(),
             swap_halt_since: None,
             closing: false,
@@ -225,9 +238,16 @@ impl App {
             app_active_at: HashMap::new(),
             reclaim_asked: HashMap::new(),
         };
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let media = {
+            let shared = shared.clone();
+            Arc::new(MediaMaker { pool: pool.clone(), helper: bundled_helper(), models: Arc::new(move || shared.lock().folder.clone()) })
+        };
         let app = Arc::new(App {
             handle,
             pool,
+            media,
+            make_stop: Mutex::new(None),
             governor,
             store,
             memory,
@@ -236,7 +256,7 @@ impl App {
             hidden,
             ui: Mutex::new(ui),
             port_override,
-            shared: Arc::new(Mutex::new(Shared::default())),
+            shared,
             cli_key: cli_key(),
             server: Mutex::new(None),
             cancel: Mutex::new(None),
@@ -390,6 +410,7 @@ impl App {
         s.keys = ui.keys.iter().cloned().chain(std::iter::once(self.cli_key.clone())).collect();
         s.required = ui.config.api.require_key;
         s.auto_load = ui.config.api.auto_load;
+        s.folder = ui.config.models.folder.clone().map(PathBuf::from).unwrap_or_else(paths::default_models);
         s.vision = ui.config.models.vision.iter().filter_map(|(k, v)| match v.as_str() {
             "text" => Some((k.clone(), false)),
             "vision" => Some((k.clone(), true)),
@@ -832,7 +853,7 @@ impl App {
     /// Hugging Face から取る（画面と API の両方から）。「作者/モデル名」か「作者/モデル名:Q4_K_M」
     pub fn pull(self: &Arc<Self>, raw: &str) -> Result<(), APIError> {
         let id = raw.trim();
-        if !Self::valid_repo(id) {
+        if lisorizon_core::media::find(id).is_none() && !Self::valid_repo(id) {
             return Err(APIError::new(400, say("「作者/モデル名」の形で入れてください。", "Use the form author/model-name.")));
         }
         if self.downloader.busy() {
@@ -1408,7 +1429,8 @@ impl App {
         *self.cancel.lock() = Some(cancel.clone());
         let app = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mcp_tools = if use_tools { app.mcp.tools(&cfg.agent.mcp).await } else { vec![] };
+            let mut mcp_tools = if use_tools { app.mcp.tools(&cfg.agent.mcp).await } else { vec![] };
+            mcp_tools.extend(app.media_tools());
             app.ui.lock().mcp_problems = app.mcp.problems().await;
             let tools = if use_tools { tools::tools_for(&ctx, mcp_tools) } else { vec![] };
             let host = Arc::new(AppHost { app: app.clone(), id: start.id });
@@ -1591,6 +1613,7 @@ impl App {
             let downloader = self.downloader.clone();
             let ctx = ServerContext {
                 pool: self.pool.clone(),
+                media: self.media.clone(),
                 pacer: Arc::new(move || Arc::new(GovernorPacer(governor.clone())) as Arc<dyn Pacer>),
                 access: Arc::new(move || {
                     let s = shared.lock();
@@ -1701,9 +1724,13 @@ impl App {
         }
         write_running(None);
         self.downloader.cancel();
+        self.stop_create();
         self.mcp.stop_all().await;
         for _ in 0..600 {
-            if self.ui.lock().loading_name.is_none() {
+            let ui = self.ui.lock();
+            let quiet = ui.loading_name.is_none() && ui.making.is_none();
+            drop(ui);
+            if quiet {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1815,6 +1842,13 @@ impl App {
         };
         let mut v = v;
         v["serverOn"] = json!(server_on);
+        v["create"] = self.create_json();
+        {
+            let ui = self.ui.lock();
+            v["making"] = json!(ui.making);
+            v["items"] = json!(ui.items);
+            v["createError"] = json!(ui.create_error);
+        }
         v["approval"] = json!(approval);
         v
     }

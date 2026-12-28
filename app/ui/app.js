@@ -60,6 +60,7 @@ function staticTexts() {
   $('attach').title = L('ファイルを添える（文・PDF・画像）', 'Attach files (text, PDF, images)');
   $('mic').title = L('声で入力（Windows の音声入力。Win+H でも使えます）', 'Voice typing (Windows voice typing; Win+H also works)');
   $('options').title = L('この会話の設定', 'Options for this conversation');
+  $('nav-create').querySelector('span').textContent = L('画像・動画をつくる', 'Create');
   $('model-menu').title = L('会話で使うモデル', 'The model for this chat');
 }
 
@@ -73,6 +74,7 @@ function render() {
   renderStatus();
   renderApproval();
   renderComposer();
+  renderCreate();
 }
 
 const isWork = () => C && C.mode === 'work';
@@ -91,12 +93,13 @@ function groups(list) {
 
 let listKey = '';
 function renderSidebar() {
-  const key = JSON.stringify([S.conversations, C && C.id, S.generating, S.query, LANG, S.project, S.config.projects]);
+  const key = JSON.stringify([S.conversations, C && C.id, S.generating, S.query, LANG, S.project, S.config.projects, page]);
   if (key === listKey) return;
   listKey = key;
   const list = $('list');
   list.classList.toggle('disabled', S.generating);
   list.inert = S.generating;
+  $('nav-create').classList.toggle('on', page === 'create');
   const held = list.contains(document.activeElement) && document.activeElement.getAttribute('data-id');
   list.replaceChildren();
   const projects = S.config.projects || [];
@@ -123,8 +126,8 @@ function renderSidebar() {
     list.append(h('div.group', title));
     for (const c of rows) {
       const row = h(
-        'div.row' + (C && c.id === C.id ? '.on' : ''),
-        { 'data-id': c.id, onclick: () => invoke('open_conversation', { id: c.id }), oncontextmenu: (e) => contextMenu(e, [
+        'div.row' + (page === 'chat' && C && c.id === C.id ? '.on' : ''),
+        { 'data-id': c.id, onclick: () => { goto('chat'); invoke('open_conversation', { id: c.id }); }, oncontextmenu: (e) => contextMenu(e, [
           { label: L('名前を変える…', 'Rename…'), run: () => rename(c) },
           { label: L('Markdown で書き出す…', 'Export as Markdown…'), run: () => exportChat(c.id, c.title) },
           ...(projects.length ? ['-', { header: L('プロジェクトに入れる', 'Move to project') },
@@ -444,6 +447,7 @@ function toolCard(m) {
   const card = h('div.tool', { 'data-id': m.id });
   const head = h('button.head', { onclick: () => card.classList.toggle('open') }, h('span.c-' + color, icon(ic)), h('span', (use && use.summary) || m.toolName || 'tool'), icon('chevron-right', 'chev'));
   card.append(head, h('div.out', use && use.diff ? diffEl(use.diff) : null, use && use.diff ? h('div', { style: { height: '6px' } }) : null, h('pre.box.mono.selectable', m.text)));
+  if (use && use.images && use.images.length) card.append(h('div.made', use.images.map((f) => chatMedia(f, use.summary))));
   return card;
 }
 
@@ -675,6 +679,7 @@ $('search').addEventListener('input', (e) => {
 
 function newChat() {
   if (S.generating) return;
+  goto('chat');
   invoke('new_conversation', { work: false });
   input.focus();
 }
@@ -682,6 +687,7 @@ async function newWork() {
   if (S.generating) return;
   const f = await chooseFolder(L('作業フォルダを選んでください', 'Choose a work folder'));
   if (f) {
+    goto('chat');
     invoke('new_conversation', { work: true, workspace: f });
     input.focus();
   }
@@ -711,6 +717,8 @@ document.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   if (text) contextMenu(e, [{ label: L('コピー', 'Copy'), run: () => invoke('copy_text', { text }) }]);
 });
+
+$('nav-create').addEventListener('click', () => goto('create'));
 
 // MARK: 知らせ
 

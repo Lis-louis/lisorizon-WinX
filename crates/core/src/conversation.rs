@@ -67,6 +67,9 @@ pub struct ToolUse {
     /// 書き換えの差分（あれば）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// 作った画像・動画（作ったもののフォルダの中の名前）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 /// 会話の 1 つの発言
@@ -454,7 +457,7 @@ mod export_tests {
         c.title = "Hello".into();
         c.messages.push(StoredMessage::user("hi there", vec![]));
         let mut t = StoredMessage::new("tool", "12:00");
-        t.tool_use = Some(ToolUse { status: ToolStatus::Done, summary: "Check the time".into(), diff: None });
+        t.tool_use = Some(ToolUse { status: ToolStatus::Done, summary: "Check the time".into(), diff: None, images: vec![] });
         c.messages.push(t);
         let mut a = StoredMessage::new("assistant", "It is noon.");
         a.thinking = "secret".into();

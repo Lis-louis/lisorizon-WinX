@@ -35,6 +35,8 @@ pub const ENTRIES: &[Entry] = &[
     Entry { name: "run_command", ja: "コマンドを動かす（作業モード）", en: "Run commands (work mode)", modes: &[ConversationMode::Work] },
     Entry { name: "web_search", ja: "Web で調べる", en: "Search the web", modes: BOTH },
     Entry { name: "web_fetch", ja: "Web のページを読む", en: "Read web pages", modes: BOTH },
+    Entry { name: "generate_image", ja: "画像をつくる", en: "Make images", modes: BOTH },
+    Entry { name: "generate_video", ja: "動画をつくる", en: "Make videos", modes: BOTH },
     Entry { name: "remember", ja: "覚えておく", en: "Remember things", modes: &[ConversationMode::Chat] },
     Entry { name: "clipboard_read", ja: "クリップボードを読む", en: "Read the clipboard", modes: BOTH },
     Entry { name: "clipboard_write", ja: "クリップボードに入れる", en: "Copy to the clipboard", modes: BOTH },

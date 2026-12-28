@@ -180,6 +180,12 @@ impl Drop for Lease {
     }
 }
 
+/// 画像・動画を作っている間持つ。落とすと、待っていた読み込みと生成が進む
+pub struct MediaLease {
+    _turn: sched::GatePermit,
+    _gate: sched::GatePermit,
+}
+
 pub struct ModelPool {
     pub gate: Arc<PriorityGate>,
     state: Mutex<State>,
@@ -572,6 +578,75 @@ impl ModelPool {
                     }
                 }
             }
+        }
+    }
+
+    /// 画像・動画を作る場所を取る。need_gb は、作っている間に使う最大のメモリの見込み。
+    /// 要るだけ会話のモデルを降ろし、作り終わる（返す）まで、ほかの読み込みと生成は待たせる
+    pub async fn lease_media(self: &Arc<Self>, need_gb: f64, from_app: bool, priority: Priority, owner: &str) -> Result<MediaLease, APIError> {
+        let started = uptime();
+        let gb = need_gb / sched::OVERHEAD; // 見込みには計算の作業の分も入っている
+        let mut reclaimed = false;
+        loop {
+            let turn = self.loads.enter(if from_app { Priority::Normal } else { Priority::High }, "").await;
+            let p = self.policy();
+            let entries: Vec<PoolEntry> = {
+                let s = self.state.lock();
+                let now = uptime();
+                s.slots
+                    .values()
+                    .map(|sl| PoolEntry { name: sl.info.name.clone(), gb: sl.info.gb + kv_gb(sl) / sched::OVERHEAD, busy: sl.busy(), last_used: sl.last_used, idle_seconds: now - sl.used_at })
+                    .collect()
+            };
+            let budget = match p.gpu_gb.filter(|g| p.gpu && *g >= 3.0) {
+                Some(g) => p.budget_gb.min(g),
+                None => p.budget_gb,
+            };
+            // 名前は、会話のモデルと重ならないものにする
+            let plan = sched::plan("\u{0}media", gb, &entries, budget, p.large_gb, if from_app { p.app_keep_seconds } else { 0.0 });
+            let wait = match queue::step(plan, from_app, uptime() - started) {
+                Step::Fail(e) if e.status == 400 => return Err(APIError::new(400, "this PC does not have enough memory for this model")),
+                Step::Fail(e) => return Err(e),
+                Step::Wait(_, secs) => secs,
+                Step::Ready | Step::Load(_) if (p.blocker)().is_some() => {
+                    let why = (p.blocker)().unwrap_or_default();
+                    match queue::blocked(Reason::Protection, APIError::new(503, why).with_code(APIError::MEMORY_LOW).retry(60), from_app, uptime() - started) {
+                        Step::Wait(_, secs) => secs,
+                        Step::Fail(e) => return Err(e),
+                        _ => 2.0,
+                    }
+                }
+                Step::Ready => return Ok(MediaLease { _turn: turn, _gate: self.gate.enter(priority, owner).await }),
+                Step::Load(evict) => {
+                    for e in &evict {
+                        self.unload(e, UnloadReason::Replaced, "for=media").await;
+                    }
+                    if !evict.is_empty() {
+                        // 降ろした分が、空きの数に出るのを待つ
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    let need = need_gb + sched::RESERVE_GB;
+                    let mut free = (p.available)().unwrap_or(f64::INFINITY);
+                    if free < need && !reclaimed {
+                        reclaimed = true;
+                        if (p.reclaim)(need - free).await > 0.0 {
+                            free = (p.available)().unwrap_or(f64::INFINITY);
+                        }
+                    }
+                    if free >= need {
+                        self.log(&format!("media start need={need_gb:.1} free={free:.1}"));
+                        return Ok(MediaLease { _turn: turn, _gate: self.gate.enter(priority, owner).await });
+                    }
+                    let low = APIError::new(503, (p.low_memory)(need, free)).with_code(APIError::MEMORY_LOW).retry(60);
+                    match queue::blocked(Reason::Memory, low, from_app, uptime() - started) {
+                        Step::Wait(_, secs) => secs,
+                        Step::Fail(e) => return Err(e),
+                        _ => 2.0,
+                    }
+                }
+            };
+            drop(turn);
+            tokio::time::sleep(Duration::from_secs_f64(wait)).await;
         }
     }
 

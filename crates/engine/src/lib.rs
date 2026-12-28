@@ -2,6 +2,7 @@
 
 pub mod engine;
 pub mod local;
+pub mod media;
 pub mod models;
 pub mod output;
 pub mod pool;

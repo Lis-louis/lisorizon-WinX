@@ -93,7 +93,8 @@ impl App {
         let mut ctx = self.tool_context(&conv, &cfg);
         ctx.checkpoint = Some(checkpoint::Recorder::new(conv.id, message.id));
         let use_tools = cfg.agent.tools;
-        let mcp_tools = if use_tools { self.mcp.tools(&cfg.agent.mcp).await } else { vec![] };
+        let mut mcp_tools = if use_tools { self.mcp.tools(&cfg.agent.mcp).await } else { vec![] };
+        mcp_tools.extend(self.media_tools());
         let tools = if use_tools { tools::tools_for(&ctx, mcp_tools) } else { vec![] };
         let mut runner = AgentRunner::new(self.client(), tools, ctx, Arc::new(Unattended));
         let done = tokio::time::timeout(LIMIT, runner.send(message, conv)).await.map_err(|_| say("時間がかかりすぎたので止めました。", "Stopped: it took too long."))?.map_err(|e| error_text(&e))?;

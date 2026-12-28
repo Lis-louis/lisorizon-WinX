@@ -23,6 +23,10 @@ cp "$redist"/Microsoft.VC143.OpenMP/vcomp140.dll "$stage/"
 # 隣に置けば必ず起動でき、Vulkan が使えなければ CPU で動く
 cp /c/Windows/System32/vulkan-1.dll "$stage/"
 
+# 画像・動画を作る補助プログラム。アプリの隣に置き、同じ vulkan-1.dll とランタイムを使う
+bash scripts/build-media.sh
+cp "C:/lzw-media/build/lisorizon-media.exe" "$stage/"
+
 python scripts/licenses.py
 
 cd app

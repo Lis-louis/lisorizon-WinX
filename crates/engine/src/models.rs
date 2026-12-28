@@ -100,7 +100,8 @@ pub fn scan(folder: &Path) -> Vec<ModelInfo> {
                 for e in rd.filter_map(|e| e.ok()) {
                     let p = e.path();
                     let hidden = p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true);
-                    if p.is_dir() && !hidden {
+                    // 画像・動画のモデル（media）は、会話のモデルとして出さない
+                    if p.is_dir() && !hidden && p != folder.join("media") {
                         next.push(p);
                     }
                 }
@@ -215,7 +216,9 @@ impl Downloader {
 
     /// 取り始める。終わったら `done` を呼ぶ
     pub fn start(self: &Arc<Self>, raw: &str, folder: PathBuf, done: impl FnOnce(Result<(), String>) + Send + 'static) -> Result<(), APIError> {
-        let Some((repo, quant)) = parse_repo(raw) else {
+        // 画像・動画のモデルは、決まった部品だけを取る
+        let media = lisorizon_core::media::find(raw.trim());
+        let Some((repo, quant)) = media.map(|m| (m.id.to_string(), None)).or_else(|| parse_repo(raw)) else {
             return Err(APIError::new(400, lisorizon_core::lang::say("「作者/モデル名」の形で入れてください（例：ggml-org/gemma-4-E2B-it-GGUF）。", "Use the form author/model-name (for example ggml-org/gemma-4-E2B-it-GGUF).")));
         };
         let flag = Arc::new(AtomicBool::new(false));
@@ -229,7 +232,21 @@ impl Downloader {
         *self.state.lock() = Some(DownloadState { model: raw.trim().to_string(), ..Default::default() });
         let me = self.clone();
         tokio::spawn(async move {
-            let r = me.run(&repo, quant.as_deref(), &folder, &flag).await;
+            let r = match media {
+                Some(m) => {
+                    let tell = me.clone();
+                    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).user_agent(format!("lisorizon-winX/{}", lisorizon_core::VERSION)).build();
+                    match client {
+                        Ok(c) => crate::media::fetch(&c, m, &folder, &flag, &move |p| {
+                            if let Some(s) = tell.state.lock().as_mut() {
+                                s.progress = p.min(0.999);
+                            }
+                        }).await,
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                None => me.run(&repo, quant.as_deref(), &folder, &flag).await,
+            };
             {
                 let mut s = me.state.lock();
                 if let Some(s) = s.as_mut() {
@@ -348,6 +365,9 @@ mod tests {
         let b = d.path().join("split");
         std::fs::create_dir_all(&b).unwrap();
         std::fs::write(b.join("s-00001-of-00002.gguf"), b"x").unwrap(); // 途中
+        let m = d.path().join("media").join("FLUX");
+        std::fs::create_dir_all(&m).unwrap();
+        std::fs::write(m.join("flux.gguf"), b"x").unwrap();
         let found = scan(d.path());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "gemma-GGUF");

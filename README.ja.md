@@ -25,6 +25,7 @@ Mac 版 [lisorizon-MLX](https://github.com/Lis-louis/lisorizon-MLX) の Windows 
 - **いつも働く**：保護の強さは 3 段階から選べる。最低限の保護は切れない
 - **チャット**：PC の中で動く AI と話せる。会話は保存され、探したり続きから再開したりできる
 - **エージェント**：AI が道具を使って、計算・ファイルの整理・Web で調べる、などの日常の処理を手伝う。書き換えなどの前には必ずたずねる
+- **画像と短い動画をつくる**：文から画像をつくる・手持ちの画像を変える・音のない短い動画をつくる。すべて PC の中で行い、専用の画面・会話・API から使える
 - **作業モード**：フォルダを選ぶと、AI がその中のファイルを読み書きし、コマンドを動かす。コマンドは囲い（Windows の AppContainer）の中で動く
 - **会話の長さはメモリに合わせる**：上限をメモリとモデルから決め、作業では大きくする。上限に近づくと、それまでの会話を要約して縮める
 - **CLI**：端末から `lisorizon` で会話・作業・モデルの管理ができる。アプリの API を通すので、保護がそのまま効く
@@ -98,12 +99,25 @@ Mac 版 [lisorizon-MLX](https://github.com/Lis-louis/lisorizon-MLX) の Windows 
 | クリップボード | 読む・入れる | たずねる |
 | Web | 調べる・ページを読む（初めは切ってある） | オンにしたことを許しとみなす |
 | 覚える | あなたのことを次の会話のために覚える | いつもたずねる |
+| 画像をつくる | 新しい画像をつくり、会話に出す（画像のモデルを入れたときだけ） | たずねない |
+| 動画をつくる | 短い動画をつくり、会話に出す（動画のモデルを入れたときだけ） | たずねない |
 | MCP | 設定で足した外の道具 | 読むだけと示されたもの以外はたずねる |
 
 - ふだんの会話では、設定の「エージェント」で足したフォルダの中だけを読み書きできます
 - 許す範囲は「毎回たずねる（おすすめ）」「ファイルの書き換えは自動」「すべて自動」から選べます。会話ごとにも変えられます
 - 道具を使ったあとは、会話の中に記録（書き換えの差分も）が残ります
 - Mac 版のカレンダー・リマインダーの道具は、Windows 版にはありません
+
+### 画像・動画をつくる
+
+左の欄の一番上の「**画像・動画をつくる**」を押します。初めは、その画面でモデルをダウンロードします。途中で止まっても、続きから取れます。
+
+- **画像**：[FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)（7 GB、Apache-2.0）。文を書き、形と枚数を選んで「**つくる**」（Ctrl+Enter）を押します。「**元の画像**」を選ぶと、その画像を文のとおりに変えます
+- **動画**：[FastWan2.2 5B](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers)（7.9 GB）。音のない 1〜5 秒の動画（832×480 か 1280×704）で、画像から始めることもできます。文は英語の方が正確です
+- つくったものを右クリックすると、同じ設定を使う・元にする・動かす・ごみ箱に入れる、が選べます
+- `%LOCALAPPDATA%\lisorizon-winX\media` に、AI でつくった印を付けて保存します。外へは何も送りません
+- メモリが要るときは会話のモデルを降ろし、終わるまで会話の返事は待ちます。1 回の計算ごとに保護が効き、メモリが見込みを大きく超えたら止めます
+- Windows の GPU での速さと使うメモリは、まだ測っていません
 
 ### 作業モード
 
@@ -203,6 +217,11 @@ http://127.0.0.1:8081/v1
 |---|---|
 | `GET /v1/models` | 使えるモデルの一覧（`loaded` で読み込み済みかがわかる） |
 | `POST /v1/chat/completions` | 会話する（`stream`・`tools`・画像も使える） |
+| `POST /v1/images/generations` | 画像のモデルで画像をつくる（OpenAI と同じ形。base64 の PNG を返す） |
+| `POST /v1/videos` | 動画をつくり始め、すぐに返す（OpenAI と同じ形） |
+| `GET /v1/videos`・`GET /v1/videos/{id}` | 自分のアプリの動画の一覧と、1 つの様子 |
+| `GET /v1/videos/{id}/content` | できた動画（MP4） |
+| `DELETE /v1/videos/{id}` | 動画を止める・消す |
 | `GET /api/v1/status` | 保護の様子・モデルごとの状態・順番待ちの数 |
 | `POST /api/v1/models/load` | モデルを読み込む（`{"model": "名前"}`） |
 | `POST /api/v1/models/unload` | モデルを降ろす（`model` を書かなければ、すべて） |
@@ -222,6 +241,10 @@ curl.exe http://127.0.0.1:8081/v1/chat/completions `
 - **同時に来た頼み**：返事は 1 つずつ作ります（GPU を取り合わないため）。待っている頼みは、優先度の高い順、同じなら来た順に動きます
 - **道具呼び出し**：`tools` と `tool_choice`（`auto` か `none`）を使えます。返事の `tool_calls` と、`role: "tool"` の答えも OpenAI と同じ形です
 - **画像**：`image_url` に data: URL（PNG・JPEG・WebP・GIF の base64、1 枚 20 MB まで）を入れます。この PC のファイルやネットの画像は読みません。画像を読む形で読み込んだモデルだけが使えます
+- **画像をつくる**：`prompt`、`size`（`"1024x1024"`。縦横はそれぞれ 256〜1536 の 16 の倍数で、合計 1,048,576 画素まで）、`n`（1〜4）、名前で選ぶなら `model` を渡します。
+  OpenAI の形に 2 つ足しています：`seed`（同じ種なら同じ画像）と `image`（変えたい画像の data: URL）。返すのは `b64_json` の PNG だけです。モデルを名前で読み込む許可が要ります。API でつくった画像は、この PC には残しません
+- **動画をつくる**：`prompt`、`seconds`（1〜5）、`size`（`832x480`・`480x832`・`1280x704`・`704x1280`）、`seed`、`model`、`input_reference`（始まりにする PNG か JPEG の `data:` URL）を渡します。`GET /v1/videos/{id}` の `status` が `completed`（か `failed`）になったら、`/content` で受け取ります。
+  見えるのは自分のアプリの動画だけで、待たせておけるのは 4 つまで、できた動画は 1 時間で消えます。API でモデルを取るときは、`FLUX.2-klein-4B` か `FastWan2.2-TI2V-5B` を pull します
 - **考える過程**：`reasoning_effort`（`low`・`medium`・`high`）と `chat_template_kwargs`（例：`{"enable_thinking": false}`）はモデルのテンプレートに渡します。考えた過程は、`stream` のとき `reasoning_content` で返します
 - **会話の長さ**：上限はモデルとメモリから決めます（status の `context`）。超えたときは `code` が `context_length_exceeded` の 400 を返します。
   `"lisorizon_task": "chat"` を付けると、ふつうの会話の控えめな上限を使います
@@ -303,6 +326,7 @@ crates/core/     保護の決まり、設定・会話・エージェント・道
 crates/engine/   llama.cpp で AI を動かす、センサー、OpenAI 互換の API サーバー
 crates/procs/    動いているプログラムの一覧・メモリ・閉じ方（メモリを空けるとき）
 app/             アプリ（Tauri）。app/ui が画面
+media/           画像・動画をつくる補助プログラム（stable-diffusion.cpp を使う）
 cli/             CLI（lisorizon コマンド）
 scripts/         ビルドと配布用の道具
 assets/          アイコンと lisorizon のロゴ

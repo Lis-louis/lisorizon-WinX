@@ -217,6 +217,38 @@ pub fn cancel_download(app: S) {
     app.downloader.cancel();
 }
 
+// 画像・動画をつくる
+
+#[tauri::command]
+pub fn create_media(app: S, form: state::create::Form) -> Result<(), String> {
+    app.inner().create(form)
+}
+#[tauri::command]
+pub fn stop_create(app: S) {
+    app.stop_create();
+}
+#[tauri::command]
+pub fn delete_media(app: S, file: String) {
+    app.delete_media(&file);
+}
+#[tauri::command]
+pub fn reveal_media(file: String) {
+    if let Some(p) = state::create::media_path(&file) {
+        state::reveal(&p);
+    }
+}
+/// 作った画像・動画の中身（画面に出すため）
+#[tauri::command]
+pub async fn media_file(file: String) -> Result<tauri::ipc::Response, String> {
+    let p = state::create::media_path(&file).ok_or("not found")?;
+    tokio::fs::read(p).await.map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+/// 作った画像の場所（元の画像として使うため）
+#[tauri::command]
+pub fn media_source(file: String) -> Option<String> {
+    state::create::media_path(&file).map(|p| p.to_string_lossy().into_owned())
+}
+
 // 覚えておくこと
 
 #[tauri::command]

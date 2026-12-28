@@ -421,6 +421,10 @@ pub mod paths {
     pub fn default_models() -> PathBuf {
         home().join("models")
     }
+    /// つくった画像と動画
+    pub fn media() -> PathBuf {
+        home().join("media")
+    }
     pub fn logs() -> PathBuf {
         home().join("logs")
     }

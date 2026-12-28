@@ -130,11 +130,13 @@ impl ToolContext {
 pub struct ToolOutput {
     pub text: String,
     pub diff: Option<String>,
+    /// 会話に見せる画像・動画（作ったもののフォルダの中の名前）
+    pub images: Vec<String>,
 }
 
 impl ToolOutput {
     pub fn new(text: impl Into<String>) -> Self {
-        ToolOutput { text: text.into(), diff: None }
+        ToolOutput { text: text.into(), ..Default::default() }
     }
 }
 
@@ -456,7 +458,7 @@ impl AgentRunner {
             let mut m = StoredMessage::new("tool", clip(&text));
             m.tool_call_id = Some(call.id.clone());
             m.tool_name = Some(call.name.clone());
-            m.tool_use = Some(ToolUse { status, summary, diff });
+            m.tool_use = Some(ToolUse { status, summary, diff, images: vec![] });
             m
         };
         let Some(tool) = self.tools.iter().find(|t| t.spec().name == call.name).cloned() else {
@@ -492,9 +494,9 @@ impl AgentRunner {
             }
         }
         self.host.handle(AgentEvent::Status(AgentStatus::RunningTool(summary.clone()))).await;
-        let (mut text, status, diff) = match tool.run(&args, &self.context).await {
-            Ok(out) => (if out.text.is_empty() { "(done)".into() } else { out.text }, ToolStatus::Done, out.diff),
-            Err(e) => (format!("Error: {e}"), ToolStatus::Failed, None),
+        let (mut text, status, diff, images) = match tool.run(&args, &self.context).await {
+            Ok(out) => (if out.text.is_empty() { "(done)".into() } else { out.text }, ToolStatus::Done, out.diff, out.images),
+            Err(e) => (format!("Error: {e}"), ToolStatus::Failed, None, vec![]),
         };
         if hooks.iter().any(|h| h.matches(HookEvent::AfterTool, &call.name)) {
             let p = hooks::payload(HookEvent::AfterTool, &call.name, &args, Some(&text), conv, cwd.as_deref());
@@ -502,7 +504,11 @@ impl AgentRunner {
                 text += &format!("\n\n[Hook] {f}");
             }
         }
-        reply(text, status, summary, diff)
+        let mut m = reply(text, status, summary, diff);
+        if let Some(u) = m.tool_use.as_mut() {
+            u.images = images;
+        }
+        m
     }
 
     // MARK: 入力を作る

@@ -12,6 +12,32 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAMES = ("LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE.md", "LICENSE.txt", "COPYING", "LICENSE-BSD", "LICENSE-ZLIB", "UNLICENSE", "NOTICE")
 
 
+# scripts/build-media.sh が取ってくる場所
+MEDIA = os.environ.get("SDCPP_DIR", "C:/lzw-media/sdcpp")
+
+
+def media_licenses():
+    """画像・動画を作る補助プログラムに入る、stable-diffusion.cpp とその部品のライセンス文"""
+    if not os.path.isdir(MEDIA):
+        sys.exit(f"{MEDIA} がありません。先に scripts/build-media.sh を動かしてください")
+    out = []
+    skip = {".git", "examples", "tests", "libwebp", "libwebm", "opus", "frontend"}  # 組み込まない部品
+    for folder, _, names in sorted(os.walk(MEDIA)):
+        if skip & set(os.path.relpath(folder, MEDIA).split(os.sep)):
+            continue
+        for n in sorted(names):
+            if n.upper().startswith(("LICENSE", "COPYING")):
+                p = os.path.join(folder, n)
+                where = os.path.relpath(p, MEDIA).replace(os.sep, "/")
+                out += ["", "", f"stable-diffusion.cpp/{where}", "-" * 72, open(p, encoding="utf-8", errors="replace").read().strip()]
+    # ライセンス文がソースの中だけにある部品
+    text = open(os.path.join(MEDIA, "thirdparty", "miniz.h"), encoding="utf-8", errors="replace").read()
+    at, end = text.rindex("Copyright 2013-2014 RAD"), "THE SOFTWARE."
+    out += ["", "", "stable-diffusion.cpp/thirdparty/miniz.h", "-" * 72, text[at:text.index(end, at) + len(end)].strip()]
+    out += ["", "", "stable-diffusion.cpp/thirdparty/json.hpp — MIT License", "-" * 72, "Copyright (c) 2013-2022 Niels Lohmann <https://nlohmann.me>"]
+    return out
+
+
 def main():
     meta = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"], cwd=ROOT))
@@ -56,6 +82,7 @@ def main():
         "WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.",
         "Source: https://github.com/KhronosGroup/Vulkan-Loader",
     ]
+    out += media_licenses()
     seen = set()
     for p in pkgs:
         d = os.path.dirname(p["manifest_path"])

@@ -1,6 +1,7 @@
 //! OpenAI 互換の受け口。この PC の中（127.0.0.1）だけで待ち受ける
 
 use crate::engine::GenerationEvent;
+use crate::media::{MediaMaker, Order};
 use crate::pool::ModelPool;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
@@ -12,9 +13,11 @@ use lisorizon_core::access::{self, APIKey};
 use lisorizon_core::context::TaskKind;
 use lisorizon_core::error::APIError;
 use lisorizon_core::governor::Pacer;
+use lisorizon_core::media::{self, ImageRequest, MediaEvent, MediaKind, VideoJobs, VideoRequest};
 use lisorizon_core::openai::{self, out, ChatRequest, FunctionCall};
 use lisorizon_core::scheduling::queue::{self, Reason};
 use lisorizon_core::scheduling::{Admission, AdmissionTicket};
+use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,6 +28,8 @@ use tokio::sync::{mpsc, oneshot};
 #[derive(Clone)]
 pub struct ServerContext {
     pub pool: Arc<ModelPool>,
+    /// 画像・動画を作るところ
+    pub media: Arc<MediaMaker>,
     /// 生成の速さを決める
     pub pacer: Arc<dyn Fn() -> Arc<dyn Pacer> + Send + Sync>,
     /// 鍵の一覧・鍵が要るか・名前で読み込むか
@@ -46,6 +51,7 @@ pub struct ServerContext {
 
 struct Shared {
     ctx: ServerContext,
+    videos: Arc<VideoJobs>,
     port: u16,
     /// 同時に受ける頼みの数（アプリごと・全体）
     admission: Arc<Admission>,
@@ -55,6 +61,7 @@ struct Shared {
 const MAX_BODY: usize = 32 * 1024 * 1024;
 
 pub struct APIServer {
+    videos: Arc<VideoJobs>,
     stop: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
     pub port: u16,
@@ -66,7 +73,8 @@ impl APIServer {
             return Err(APIError::new(400, "invalid port"));
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| APIError::new(500, format!("could not listen on port {port}: {e}")))?;
-        let shared = Arc::new(Shared { ctx, port, admission: Admission::new(4, 16) });
+        let shared = Arc::new(Shared { ctx, videos: VideoJobs::new(std::env::temp_dir().join(format!("lisorizon-videos-{}", uuid::Uuid::new_v4().simple())), VideoJobs::KEEP), port, admission: Admission::new(4, 16) });
+        let videos = shared.videos.clone();
         let app = Router::new().fallback(handle).layer(DefaultBodyLimit::max(MAX_BODY)).with_state(shared);
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -76,13 +84,14 @@ impl APIServer {
                 })
                 .await;
         });
-        Ok(APIServer { stop: Some(tx), task: Some(task), port })
+        Ok(APIServer { videos, stop: Some(tx), task: Some(task), port })
     }
 
     pub fn stop(&mut self) {
         if let Some(s) = self.stop.take() {
             let _ = s.send(());
         }
+        self.videos.clear();
         // 返事の途中の接続も切る
         if let Some(t) = self.task.take() {
             t.abort();
@@ -136,13 +145,16 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
         ("GET", "/v1/models") => {
             let loaded: Vec<String> = pool.loaded().into_iter().filter(|m| !m.loading).map(|m| m.name).collect();
             let auto = caller.auto_load.unwrap_or(auto_load);
-            let list: Vec<(String, bool)> = if auto {
+            let mut list: Vec<(String, bool)> = if auto {
                 pool.models().into_iter().map(|m| (m.name.clone(), loaded.contains(&m.name))).collect()
             } else {
                 let mut l = loaded.clone();
                 l.sort();
                 l.into_iter().map(|n| (n, true)).collect()
             };
+            if auto {
+                list.extend(s.ctx.media.installed().iter().map(|m| (m.id.to_string(), false)));
+            }
             Ok(json_response(out::models(&list.into_iter().filter(|(n, _)| caller.may_use(n)).collect::<Vec<_>>())))
         }
         ("POST", "/v1/chat/completions") => {
@@ -200,6 +212,49 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
             h.insert("cache-control", HeaderValue::from_static("no-cache"));
             Ok(r)
         }
+        ("POST", "/v1/images/generations") => {
+            let req = ImageRequest::from_json(&body)?;
+            let (m, order) = media_order(s, &caller, auto_load, MediaKind::Image, req.model.as_deref())?;
+            let _ticket = s.admission.enter(&caller.owner())?;
+            wait_while_paused(s).await?;
+            let dir = TempDir(std::env::temp_dir().join(format!("lisorizon-images-{}", uuid::Uuid::new_v4().simple())));
+            let made = s.ctx.media.image(m, &req, &dir.0, "image", &order).await?;
+            let data = made
+                .iter()
+                .map(|i| std::fs::read(&i.path).map(|b| json!({"b64_json": base64::engine::general_purpose::STANDARD.encode(b)})))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| APIError::new(500, e.to_string()))?;
+            Ok(json_response(json!({"created": chrono::Utc::now().timestamp(), "data": data})))
+        }
+        ("POST", "/v1/videos") => {
+            let req = VideoRequest::from_json(&body)?;
+            let (m, mut order) = media_order(s, &caller, auto_load, MediaKind::Video, req.model.as_deref())?;
+            let (s2, r2) = (Arc::downgrade(s), req.clone());
+            Ok(json_response(s.videos.start(&req, m.id, &caller.owner(), move |folder, tell| async move {
+                let s = s2.upgrade().ok_or_else(|| APIError::new(503, "the server stopped"))?;
+                wait_while_paused(&s).await?;
+                order.tell = Arc::new(move |e| {
+                    if let MediaEvent::Progress { stage, done, total } = e {
+                        // 描く回数で進み具合を出す。仕上げの分を残しておく
+                        tell(if stage == "sampling" && total > 0 { 5 + 90 * done / total } else { 1 });
+                    }
+                });
+                Ok(s.ctx.media.video(m, &r2, &folder, "video", &order).await?.path)
+            })?))
+        }
+        ("GET", "/v1/videos") => Ok(json_response(s.videos.list(&caller.owner()))),
+        (method, path) if path.starts_with("/v1/videos/") => {
+            let owner = caller.owner();
+            match (method, path["/v1/videos/".len()..].split_once('/')) {
+                ("GET", None) => Ok(json_response(s.videos.get(&path["/v1/videos/".len()..], &owner)?)),
+                ("DELETE", None) => Ok(json_response(s.videos.remove(&path["/v1/videos/".len()..], &owner)?)),
+                ("GET", Some((id, "content"))) => {
+                    let b = std::fs::read(s.videos.file(id, &owner)?).map_err(|e| APIError::new(500, e.to_string()))?;
+                    Ok((StatusCode::OK, [("content-type", "video/mp4")], b).into_response())
+                }
+                _ => Err(APIError::new(404, "not found")),
+            }
+        }
         ("GET", "/api/v1/status") => Ok(json_response(status(s).await)),
         ("POST", "/api/v1/models/load") => {
             if !caller.can_manage {
@@ -242,6 +297,30 @@ async fn route(s: &Arc<Shared>, method: &Method, path: &str, headers: &HeaderMap
         }
         _ => Err(APIError::new(404, "not found")),
     }
+}
+
+/// 使い終わったら消すフォルダ
+struct TempDir(std::path::PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 画像・動画の頼みに使うモデルと、頼み方。鍵の決まりは会話と同じ
+fn media_order(s: &Arc<Shared>, caller: &access::Caller, auto_load: bool, kind: MediaKind, name: Option<&str>) -> Result<(&'static media::MediaModel, Order), APIError> {
+    let refused = |n: &str| APIError::new(403, format!("this API key cannot use the model '{n}'"));
+    if let Some(n) = name.filter(|n| !caller.may_use(n)) {
+        return Err(refused(n));
+    }
+    let m = s.ctx.media.pick(kind, name)?;
+    if !caller.may_use(m.id) {
+        return Err(refused(m.id));
+    }
+    if !caller.auto_load.unwrap_or(auto_load) {
+        return Err(APIError::new(403, "loading models on request is turned off, so images and videos cannot be made"));
+    }
+    Ok((m, Order { priority: caller.priority, owner: caller.owner(), from_app: true, pacer: (s.ctx.pacer)(), tell: Arc::new(|_| {}) }))
 }
 
 /// 返事を作り始めたもの
@@ -434,7 +513,7 @@ fn async_stream<K: Send + 'static>(
 async fn status(s: &Arc<Shared>) -> Value {
     let pool = &s.ctx.pool;
     let loaded = pool.loaded();
-    let models: Vec<Value> = pool
+    let mut models: Vec<Value> = pool
         .models()
         .iter()
         .map(|m| {
@@ -456,6 +535,9 @@ async fn status(s: &Arc<Shared>) -> Value {
             })
         })
         .collect();
+    models.extend(s.ctx.media.installed().iter().map(|m| {
+        json!({"id": m.id, "kind": m.kind, "size_gb": tenth(m.bytes() as f64 / 1_073_741_824.0), "memory_gb": m.memory_gb, "state": "not_loaded", "vision": false})
+    }));
     json!({
         "version": s.ctx.version,
         "protection": (s.ctx.protection)(),

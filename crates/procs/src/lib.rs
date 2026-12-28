@@ -153,6 +153,14 @@ mod imp {
         out
     }
 
+    /// 確保しているメモリ（GB。ページファイルに出た分も含む）
+    pub fn committed_gb(pid: u32) -> Option<f64> {
+        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let mut pmc = PROCESS_MEMORY_COUNTERS::default();
+        unsafe { GetProcessMemoryInfo(h.0, &mut pmc, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32) }.ok()?;
+        Some(pmc.PagefileUsage as f64 / GB)
+    }
+
     /// 使った CPU の時間（秒）
     pub fn cpu_seconds(pid: u32) -> Option<f64> {
         let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
@@ -250,6 +258,9 @@ mod imp {
     pub fn cpu_seconds(_pid: u32) -> Option<f64> {
         None
     }
+    pub fn committed_gb(_pid: u32) -> Option<f64> {
+        None
+    }
     pub fn playing_pids() -> Vec<u32> {
         vec![]
     }
@@ -267,7 +278,7 @@ mod imp {
     }
 }
 
-pub use imp::{cpu_seconds, playing_pids, ask_to_close, foreground_pid, is_running, list, path, terminate};
+pub use imp::{committed_gb, cpu_seconds, playing_pids, ask_to_close, foreground_pid, is_running, list, path, terminate};
 
 /// pid ファイルに書かれた番号（読めなければ None）
 pub fn pid_from_file(file: &str) -> Option<u32> {
