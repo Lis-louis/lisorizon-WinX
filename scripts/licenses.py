@@ -26,7 +26,7 @@ def media_licenses():
         if skip & set(os.path.relpath(folder, MEDIA).split(os.sep)):
             continue
         for n in sorted(names):
-            if n.upper().startswith(("LICENSE", "COPYING")):
+            if n.upper().startswith(("LICENSE", "COPYING")) and not n.lower().endswith((".cmake", ".py")):
                 p = os.path.join(folder, n)
                 where = os.path.relpath(p, MEDIA).replace(os.sep, "/")
                 out += ["", "", f"stable-diffusion.cpp/{where}", "-" * 72, open(p, encoding="utf-8", errors="replace").read().strip()]
@@ -52,7 +52,7 @@ def train_licenses():
             if top == ".":
                 below.clear()
             for n in sorted(names):
-                if n.upper().startswith(("LICENSE", "COPYING")):
+                if n.upper().startswith(("LICENSE", "COPYING")) and not n.lower().endswith((".cmake", ".py")):
                     p = os.path.join(folder, n)
                     where = os.path.relpath(p, TRAIN).replace(os.sep, "/")
                     out += ["", "", f"qvac-fabric/{where}", "-" * 72, open(p, encoding="utf-8", errors="replace").read().strip()]

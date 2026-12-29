@@ -544,6 +544,7 @@ async fn status(s: &Arc<Shared>) -> Value {
             };
             json!({
                 "id": m.name,
+                "kind": "chat",
                 "size_gb": (m.gb * 10.0).round() / 10.0,
                 "fits": pool.fits(m),
                 "state": state,
