@@ -7,9 +7,9 @@ cd "$(dirname "$0")/.."
 source scripts/env.sh
 TAG=b9257
 COMMIT=6b83d2277393ac288dedeaabbef0d143a05cffbf
-S=C:/lzw-train/fabric
+S=$LZW_ROOT/lzw-train/fabric
 [ -d "$S" ] || git -c advice.detachedHead=false clone -q --depth 1 --branch $TAG https://github.com/tetherto/qvac-fabric "$S"
 [ "$(git -C "$S" rev-parse HEAD)" = "$COMMIT" ] || { echo "error: $S is not at $COMMIT"; exit 1; }
-cmake -S train -B C:/lzw-train/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFABRIC_DIR="$S" -DGGML_VULKAN=ON \
+cmake -S train -B "$LZW_ROOT/lzw-train/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DFABRIC_DIR="$S" -DGGML_VULKAN=ON \
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF
-cmake --build C:/lzw-train/build --target lisorizon-train
+cmake --build "$LZW_ROOT/lzw-train/build" --target lisorizon-train

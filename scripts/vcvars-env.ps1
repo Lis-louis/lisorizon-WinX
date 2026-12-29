@@ -6,4 +6,5 @@ $vs = $null
 if (Test-Path $vswhere) { $vs = & $vswhere -latest -products * -property installationPath }
 if (-not $vs) { $vs = Join-Path $pf 'Microsoft Visual Studio\2022\BuildTools' }
 $bat = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+if ($env:LZW_VCVARS) { $bat = $env:LZW_VCVARS }
 cmd /c "`"$bat`" >nul 2>&1 && set"

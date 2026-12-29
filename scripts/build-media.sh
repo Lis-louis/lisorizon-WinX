@@ -6,9 +6,9 @@ cd "$(dirname "$0")/.."
 source scripts/env.sh
 TAG=master-1352-400a530
 COMMIT=400a53052b71177602590abfb33f8a39829d7d0a
-S=C:/lzw-media/sdcpp
+S=$LZW_ROOT/lzw-media/sdcpp
 [ -d "$S" ] || git -c advice.detachedHead=false clone -q --depth 1 --branch $TAG --recurse-submodules --shallow-submodules https://github.com/leejet/stable-diffusion.cpp "$S"
 [ "$(git -C "$S" rev-parse HEAD)" = "$COMMIT" ] || { echo "error: $S is not at $COMMIT"; exit 1; }
-cmake -S media -B C:/lzw-media/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDCPP_DIR="$S" -DSD_VULKAN=ON \
+cmake -S media -B "$LZW_ROOT/lzw-media/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDCPP_DIR="$S" -DSD_VULKAN=ON \
   -DSD_WEBP=OFF -DSD_WEBM=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF
-cmake --build C:/lzw-media/build --target lisorizon-media
+cmake --build "$LZW_ROOT/lzw-media/build" --target lisorizon-media
