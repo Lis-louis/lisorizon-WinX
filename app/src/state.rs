@@ -1765,6 +1765,13 @@ impl App {
                         Box::pin(async move { app.api_reclaim(need).await })
                     })
                 },
+                web: {
+                    let app = self.clone();
+                    Arc::new(move |r| {
+                        let cfg = app.ui.lock().config.web.clone();
+                        Box::pin(async move { lisorizon_core::tools::web::answer(r, &cfg).await })
+                    })
+                },
             };
             match APIServer::start(port, ctx).await {
                 Ok(s) => {

@@ -16,6 +16,8 @@ impl APIError {
     pub const CONTEXT_LENGTH_EXCEEDED: &'static str = "context_length_exceeded";
     /// PC の保護のため止まっている
     pub const PROTECTION_PAUSED: &'static str = "protection_paused";
+    /// Web の検索が設定で切ってある
+    pub const WEB_DISABLED: &'static str = "web_disabled";
     /// 空いているメモリが足りない
     pub const MEMORY_LOW: &'static str = "memory_low";
     /// 保護のためモデルを降ろした直後で、まだ読み込み直せない

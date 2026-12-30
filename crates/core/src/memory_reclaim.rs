@@ -174,7 +174,10 @@ pub fn system_paths() -> Vec<String> {
     v
 }
 
-/// どの場合も閉じないか（OS のもの・ほかの利用者のもの・前に出ているアプリ・lisorizon 自身と子・守る一覧）
+/// いつも閉じないアプリ。lisorizon を使う仲間で、AI の返事を待つ間に後ろに回っても、書きかけの文書を開いている
+const FAMILY: [&str; 3] = ["com.lisorizon.lisoffice", "lis-office", "lis-office.exe"];
+
+/// どの場合も閉じないか（lis Office・OS のもの・ほかの利用者のもの・前に出ているアプリ・lisorizon 自身と子・守る一覧）
 pub fn is_protected(p: &Process, self_pid: u32, protected: &[String]) -> bool {
     if p.pid <= 4 || p.pid == self_pid || p.parent == self_pid {
         return true; // 0・4 は Windows の System、1 は Mac の launchd
@@ -191,7 +194,7 @@ pub fn is_protected(p: &Process, self_pid: u32, protected: &[String]) -> bool {
             return true;
         }
     }
-    protected.iter().any(|w| {
+    protected.iter().map(String::as_str).chain(FAMILY).any(|w| {
         !w.is_empty()
             && (p.app_id.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(w))
                 || p.name.eq_ignore_ascii_case(w)
@@ -400,6 +403,18 @@ mod tests {
     fn never_touches_system_others_frontmost_or_self() {
         let found: Vec<u32> = candidates(&list(), &settings(true), ME, &files()).iter().map(|c| c.pid).collect();
         assert_eq!(found, vec![600, 700, 800]);
+    }
+
+    /// 2026-12-28：AI の返事を待つ間に lis Office が後ろに回っても、閉じない
+    #[test]
+    fn never_closes_lis_office() {
+        let mut office = list().into_iter().find(|p| p.pid == 700).unwrap();
+        office.name = "lis-office.exe".into();
+        office.app_id = None;
+        assert!(is_protected(&office, ME, &[]));
+        office.name = "other.exe".into();
+        office.display_name = None;
+        assert!(!is_protected(&office, ME, &[]));
     }
 
     #[test]

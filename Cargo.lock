@@ -2514,6 +2514,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dunce",
+ "encoding_rs",
  "futures",
  "parking_lot",
  "pdf-extract",
