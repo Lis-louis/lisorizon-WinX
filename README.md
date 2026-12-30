@@ -52,7 +52,7 @@ Work in progress.
 
 | Your computer | Download | Size |
 |---|---|---|
-| Windows 10 (22H2) or 11, 64-bit | [**lisorizon-winX_0.1.17_x64-setup.exe**](https://github.com/Lis-louis/lisorizon-WinX/releases/download/v0.1.17/lisorizon-winX_0.1.17_x64-setup.exe) | about 16 MB |
+| Windows 10 (22H2) or 11, 64-bit | [**lisorizon-winX_0.2.0_x64-setup.exe**](https://github.com/Lis-louis/lisorizon-WinX/releases/download/v0.2.0/lisorizon-winX_0.2.0_x64-setup.exe) | about 41 MB |
 
 [What's new](https://github.com/Lis-louis/lisorizon-WinX/releases/latest) · [Earlier versions](https://github.com/Lis-louis/lisorizon-WinX/releases)
 

@@ -52,7 +52,7 @@ Mac 版 [lisorizon-MLX](https://github.com/Lis-louis/lisorizon-MLX) の Windows 
 
 | お使いのパソコン | ダウンロード | 大きさ |
 |---|---|---|
-| Windows 10（22H2）・11（64ビット） | [**lisorizon-winX_0.1.17_x64-setup.exe**](https://github.com/Lis-louis/lisorizon-WinX/releases/download/v0.1.17/lisorizon-winX_0.1.17_x64-setup.exe) | 約 16 MB |
+| Windows 10（22H2）・11（64ビット） | [**lisorizon-winX_0.2.0_x64-setup.exe**](https://github.com/Lis-louis/lisorizon-WinX/releases/download/v0.2.0/lisorizon-winX_0.2.0_x64-setup.exe) | 約 41 MB |
 
 [変わった点を見る](https://github.com/Lis-louis/lisorizon-WinX/releases/latest) ・ [前の版を見る](https://github.com/Lis-louis/lisorizon-WinX/releases)
 
