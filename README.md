@@ -142,7 +142,7 @@ Click **Create** at the top of the sidebar. The first time, download the model t
 - Right-click a result to reuse its settings, use it as a source, animate it, or move it to the Recycle Bin
 - Results are saved in `%LOCALAPPDATA%\lisorizon-winX\media`, with a metadata mark that they were made by AI. Nothing is sent outside your PC
 - Chat models are unloaded when memory is needed, and chats wait until it finishes. The same protection applies between steps, and it stops if it needs much more memory than expected
-- Speed and memory use on Windows GPUs have not been measured yet
+- **Making images and videos, and finishing a training run in the app, have not been tested on Windows yet.** Speed and memory use have not been measured either
 
 ### Work mode
 
