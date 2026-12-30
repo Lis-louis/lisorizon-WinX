@@ -49,13 +49,21 @@ Mac 版 [lisorizon-MLX](https://github.com/Lis-louis/lisorizon-MLX) の Windows 
 
 ## インストール
 
-1. [Releases](https://github.com/Lis-louis/lisorizon-WinX/releases) から `lisorizon-winX_…_x64-setup.exe` をダウンロードする
+| お使いのパソコン | ダウンロード | 大きさ |
+|---|---|---|
+| Windows 10（22H2）・11（64ビット） | [**lisorizon-winX_0.1.17_x64-setup.exe**](https://github.com/Lis-louis/lisorizon-WinX/releases/download/v0.1.17/lisorizon-winX_0.1.17_x64-setup.exe) | 約 16 MB |
+
+[変わった点を見る](https://github.com/Lis-louis/lisorizon-WinX/releases/latest) ・ [前の版を見る](https://github.com/Lis-louis/lisorizon-WinX/releases)
+
+1. 上の表から `setup.exe` をダウンロードする
 2. 開いて、案内に従って入れる（管理者の権限はいりません。自分のアカウントにだけ入ります）
 3. スタート メニューから lisorizon-winX を開く
 
 > コード署名をしていないため、はじめて開くと「Windows によって PC が保護されました」と出ることがあります。
 > 入手元を信頼できる場合は、**詳細情報 → 実行** を押してください。
 > 会社や学校が管理する PC では、開けないことがあります。自分でビルドすることもできます。
+
+正しいファイルか確かめたいときは、PowerShell の `Get-FileHash ファイル名` の結果を、[リリースのページ](https://github.com/Lis-louis/lisorizon-WinX/releases/latest)の `SHA256SUMS.txt` と比べてください。
 
 **アップデート（自動）**：1 日に 1 回、GitHub に最新の版を問い合わせます（送るのはアプリの名前と版だけです）。
 新しい版が出ると、インストーラーを取ってきて、GitHub が示す SHA-256 と合うかを確かめます。
@@ -308,6 +316,10 @@ cli/             CLI（lisorizon コマンド）
 scripts/         ビルドと配布用の道具
 assets/          アイコンと lisorizon のロゴ
 ```
+
+## 不具合と要望
+
+[Issues](https://github.com/Lis-louis/lisorizon-WinX/issues/new/choose) から知らせてください。**だれでも見られるので、会話の中身、API の鍵、個人の情報は書かないでください。** 安全にかかわる不具合は、[SECURITY](SECURITY.md) の方法で知らせてください。
 
 ## ライセンス
 

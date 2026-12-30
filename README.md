@@ -49,13 +49,21 @@ Work in progress.
 
 ## Install
 
-1. Download `lisorizon-winX_…_x64-setup.exe` from [Releases](https://github.com/Lis-louis/lisorizon-WinX/releases)
+| Your computer | Download | Size |
+|---|---|---|
+| Windows 10 (22H2) or 11, 64-bit | [**lisorizon-winX_0.1.17_x64-setup.exe**](https://github.com/Lis-louis/lisorizon-WinX/releases/download/v0.1.17/lisorizon-winX_0.1.17_x64-setup.exe) | about 16 MB |
+
+[What's new](https://github.com/Lis-louis/lisorizon-WinX/releases/latest) · [Earlier versions](https://github.com/Lis-louis/lisorizon-WinX/releases)
+
+1. Download the `setup.exe` from the table above
 2. Run it and follow the steps (no administrator rights needed; it installs for your account only)
 3. Open lisorizon-winX from the Start menu
 
 > The app isn't code-signed, so the first launch may show "Windows protected your PC".
 > If you trust where you got it, click **More info → Run anyway**.
 > PCs managed by a company or school may not allow it. You can also build it yourself.
+
+To check that your download is intact, compare the result of `Get-FileHash <file>` (Windows PowerShell) with `SHA256SUMS.txt` on the [release page](https://github.com/Lis-louis/lisorizon-WinX/releases/latest).
 
 **Updates (automatic)**: once a day the app asks GitHub for the latest version (it sends only the app's name and version).
 When a new version is out, the app downloads its installer and checks it against the SHA-256 GitHub reports.
@@ -308,6 +316,10 @@ cli/             the CLI (the lisorizon command)
 scripts/         build and packaging tools
 assets/          icon and the lisorizon logo
 ```
+
+## Problems and requests
+
+Please use [Issues](https://github.com/Lis-louis/lisorizon-WinX/issues/new/choose). **Anyone can read them, so do not include chat contents, API keys, or personal information.** Report security problems as described in [SECURITY](SECURITY.md).
 
 ## License
 

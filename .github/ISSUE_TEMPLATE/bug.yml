@@ -1,0 +1,26 @@
+name: "不具合の報告"
+description: "うまく動かないこと"
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "だれでも見られます。会話の中身、API の鍵、個人の情報は書かないでください。安全にかかわる不具合は「Security」から知らせてください。"
+  - type: input
+    id: version
+    attributes: { label: "lisorizon-winX の版", placeholder: "0.1.17" }
+    validations: { required: true }
+  - type: dropdown
+    id: os
+    attributes: { label: 環境, options: ["Windows 11", "Windows 10"] }
+    validations: { required: true }
+  - type: dropdown
+    id: kind
+    attributes: { label: どこで, options: ["会話", "エージェント・作業モード", "モデル", "保護・メモリ", "API・CLI", "インストールと更新", "そのほか"] }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: "起きたことと、そこまでの手順" }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: どうなってほしかったか }

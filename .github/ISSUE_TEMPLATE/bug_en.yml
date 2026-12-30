@@ -1,0 +1,26 @@
+name: "Report a problem (English)"
+description: "Something does not work"
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Anyone can read this. Do not include chat contents, API keys, or personal information. Report security problems from \"Security\"."
+  - type: input
+    id: version
+    attributes: { label: "lisorizon-winX version", placeholder: "0.1.17" }
+    validations: { required: true }
+  - type: dropdown
+    id: os
+    attributes: { label: System, options: ["Windows 11", "Windows 10"] }
+    validations: { required: true }
+  - type: dropdown
+    id: kind
+    attributes: { label: Where, options: ["Chat", "Agent and work mode", "Models", "Protection and memory", "API and CLI", "Installing and updating", "Other"] }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: "What happened, and the steps before it" }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: What you expected }
