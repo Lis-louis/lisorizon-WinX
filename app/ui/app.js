@@ -51,6 +51,10 @@ function onConv(e) {
 function staticTexts() {
   document.documentElement.lang = LANG;
   $('search').placeholder = L('会話を探す', 'Search');
+  $('search').setAttribute('aria-label', L('会話を探す', 'Search'));
+  input.setAttribute('aria-label', L('メッセージ', 'Message'));
+  $('list').setAttribute('aria-label', L('会話の一覧', 'Chats'));
+  document.querySelectorAll('svg.i').forEach((s) => s.setAttribute('aria-hidden', 'true'));
   $('new-chat').title = L('新しい会話（Ctrl+N）', 'New chat (Ctrl+N)');
   $('new-menu').title = L('新しい作業も選べます', 'Also start a work session');
   $('attach').title = L('ファイルを添える（文・PDF・画像）', 'Attach files (text, PDF, images)');
@@ -92,6 +96,8 @@ function renderSidebar() {
   listKey = key;
   const list = $('list');
   list.classList.toggle('disabled', S.generating);
+  list.inert = S.generating;
+  const held = list.contains(document.activeElement) && document.activeElement.getAttribute('data-id');
   list.replaceChildren();
   const projects = S.config.projects || [];
   const current = S.project && projects.find((p) => p.id === S.project);
@@ -103,11 +109,11 @@ function renderSidebar() {
   } else {
     list.append(h('div.group.with-btn', L('プロジェクト', 'Projects'), h('button.link-btn', { title: L('新しいプロジェクト', 'New project'), onclick: () => projectDialog(null) }, icon('plus'))));
     for (const p of projects) {
-      list.append(h('div.row', { onclick: () => invoke('select_project', { id: p.id }), oncontextmenu: (e) => contextMenu(e, [
+      list.append(pressable(h('div.row', { 'data-id': p.id, onclick: () => invoke('select_project', { id: p.id }), oncontextmenu: (e) => contextMenu(e, [
         { label: L('直す…', 'Edit…'), run: () => projectDialog(p) },
         '-',
         { label: L('消す（会話は残ります）', 'Delete (chats are kept)'), danger: true, run: () => invoke('delete_project', { id: p.id }) },
-      ]) }, icon('stack'), h('span', p.name)));
+      ]) }, icon('stack'), h('span', p.name))));
     }
   }
   if (!S.conversations.length) {
@@ -118,7 +124,7 @@ function renderSidebar() {
     for (const c of rows) {
       const row = h(
         'div.row' + (C && c.id === C.id ? '.on' : ''),
-        { onclick: () => invoke('open_conversation', { id: c.id }), oncontextmenu: (e) => contextMenu(e, [
+        { 'data-id': c.id, onclick: () => invoke('open_conversation', { id: c.id }), oncontextmenu: (e) => contextMenu(e, [
           { label: L('名前を変える…', 'Rename…'), run: () => rename(c) },
           { label: L('Markdown で書き出す…', 'Export as Markdown…'), run: () => exportChat(c.id, c.title) },
           ...(projects.length ? ['-', { header: L('プロジェクトに入れる', 'Move to project') },
@@ -130,9 +136,12 @@ function renderSidebar() {
         icon(c.mode === 'work' ? 'folder' : 'bubble'),
         h('span', c.title || L('（無題）', '(Untitled)')),
       );
-      list.append(row);
+      if (C && c.id === C.id) row.setAttribute('aria-current', 'true');
+      list.append(pressable(row));
     }
   }
+  // 描き直しても、キーボードで選んでいた行から離れない
+  if (held) for (const r of list.querySelectorAll('[data-id]')) if (r.getAttribute('data-id') === held) r.focus();
   $('new-chat').disabled = S.generating;
   $('new-menu').disabled = S.generating;
 }
@@ -452,7 +461,7 @@ function renderMessages(full) {
   const stick = full || nearBottom();
   if (full) box.replaceChildren();
   const shown = new Set([...box.children].map((e) => e.dataset.id).filter(Boolean));
-  if (!box.querySelector('[data-summary]') && C.summary) {
+  if (C && !box.querySelector('[data-summary]') && C.summary) {
     box.prepend(h('div.summary-card', { 'data-summary': '1' }, h('details.disclose', h('summary', icon('chevron-right', 'chev'), icon('summary'), L('ここより前の会話は要約しました', 'Earlier messages were summarized')), h('div.body.selectable', C.summary))));
   }
   const status = $('status-line');
