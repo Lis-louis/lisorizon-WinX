@@ -14,10 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
-/// 起動の指定：--hidden（窓を出さない）・--serve（API を始める）・--port <番号>・--load-model <名前>
+/// 起動の指定（サインイン時の起動は --at-login も付く）：--hidden（窓を出さない）・--serve（API を始める）・--port <番号>・--load-model <名前>
 #[derive(Default, Debug)]
 struct Args {
     hidden: bool,
+    at_login: bool,
     serve: bool,
     port: Option<u16>,
     load_model: Option<String>,
@@ -29,6 +30,7 @@ fn parse(args: &[String]) -> Args {
     while let Some(s) = it.next() {
         match s.as_str() {
             "--hidden" | "-hidden" => a.hidden = true,
+            "--at-login" => a.at_login = true,
             "--serve" | "-serve" => a.serve = true,
             "--port" | "-port" => a.port = it.next().and_then(|p| p.parse().ok()).filter(|p| *p >= 1024),
             "--load-model" | "-loadModel" => a.load_model = it.next().cloned(),
@@ -62,10 +64,11 @@ pub fn quit(h: &AppHandle) {
     let h = h.clone();
     tauri::async_runtime::spawn(async move {
         // 新しい版の用意ができていれば、終わったあとに入れる（「今すぐ」のときは開き直す）
-        let pending = state::UPDATE_ON_EXIT.lock().take().or_else(|| Some((app.pending_installer()?, updater::installed()?, false)));
+        let pending = state::UPDATE_ON_EXIT.lock().take().or_else(|| Some((app.pending_installer()?, updater::installed()?, None)));
         app.shutdown().await;
         state::remove_running();
         if let Some((installer, exe, relaunch)) = pending {
+            app.note_update_attempt();
             if let Err(e) = updater::install_after_exit(&installer, &exe, relaunch) {
                 eprintln!("couldn't start the update: {e}");
             }
@@ -75,7 +78,14 @@ pub fn quit(h: &AppHandle) {
 }
 
 fn main() {
-    let args = parse(&std::env::args().collect::<Vec<_>>());
+    let argv: Vec<String> = std::env::args().collect();
+    // インストーラーから：lisorizon コマンドを PATH に入れる・外すだけで終わる
+    match argv.get(1).map(String::as_str) {
+        Some("--register-cli") => std::process::exit(cli_install::from_installer(true)),
+        Some("--unregister-cli") => std::process::exit(cli_install::from_installer(false)),
+        _ => {}
+    }
+    let args = parse(&argv);
     // 画面の命令・通知領域のメニュー・窓の出来事は、この（主の）スレッドで動く。
     // そこから非同期の仕事を始められるよう、tokio をずっと使える状態にしておく
     let runtime = tauri::async_runtime::handle();
@@ -99,8 +109,14 @@ fn main() {
             let state = App::new(handle.clone(), args.hidden, args.port);
             app.manage(state.clone());
             tray::create(&handle)?;
-            let (serve, load) = (args.serve, args.load_model.clone());
-            tauri::async_runtime::spawn(async move { state.launch(serve, load).await });
+            let (serve, load, at_login) = (args.serve, args.load_model.clone(), args.at_login);
+            tauri::async_runtime::spawn(async move {
+                state.report_failed_update();
+                // 前に取ってきた新しい版を、サインイン時の起動ならここで入れて開き直す
+                if !state.restore_update(at_login).await {
+                    state.launch(serve, load).await
+                }
+            });
             if !args.hidden {
                 show_main(&handle);
             }

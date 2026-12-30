@@ -26,6 +26,7 @@ uuid.workspace = true
 pdf-extract = "0.9"
 arboard = "3"
 url = "2"
+encoding_rs = "0.8"
 percent-encoding = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 

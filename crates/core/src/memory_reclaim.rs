@@ -38,7 +38,7 @@ pub struct Process {
     pub is_frontmost: bool,
     /// 最後に前に出てからの秒数（アプリだけ。分からなければ None）
     pub idle_seconds: Option<f64>,
-    /// 裏で働いている（音を出している・計算している）。置きっぱなしとはみなさない
+    /// 裏で働いている（音を出している・録っている・計算している）。置きっぱなしとはみなさない
     pub is_working: bool,
 }
 
@@ -174,7 +174,10 @@ pub fn system_paths() -> Vec<String> {
     v
 }
 
-/// どの場合も閉じないか（OS のもの・ほかの利用者のもの・前に出ているアプリ・lisorizon 自身と子・守る一覧）
+/// いつも閉じないアプリ。lisorizon を使う仲間で、AI の返事を待つ間に後ろに回っても、書きかけの文書を開いている
+const FAMILY: [&str; 3] = ["com.lisorizon.lisoffice", "lis-office", "lis-office.exe"];
+
+/// どの場合も閉じないか（lis Office・OS のもの・ほかの利用者のもの・前に出ているアプリ・lisorizon 自身と子・守る一覧）
 pub fn is_protected(p: &Process, self_pid: u32, protected: &[String]) -> bool {
     if p.pid <= 4 || p.pid == self_pid || p.parent == self_pid {
         return true; // 0・4 は Windows の System、1 は Mac の launchd
@@ -191,7 +194,7 @@ pub fn is_protected(p: &Process, self_pid: u32, protected: &[String]) -> bool {
             return true;
         }
     }
-    protected.iter().any(|w| {
+    protected.iter().map(String::as_str).chain(FAMILY).any(|w| {
         !w.is_empty()
             && (p.app_id.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(w))
                 || p.name.eq_ignore_ascii_case(w)
@@ -225,9 +228,6 @@ pub fn group_gb(pid: u32, processes: &[Process]) -> f64 {
     total
 }
 
-/// これより小さいアプリは、置きっぱなしでも先には閉じない（閉じてもほとんど空かない）
-pub const SMALL_GB: f64 = 0.2;
-
 /// そのプログラムか、子・孫のどれかが裏で働いているか
 fn group_works(pid: u32, processes: &[Process]) -> bool {
     let parents: HashMap<u32, u32> = processes.iter().map(|p| (p.pid, p.parent)).collect();
@@ -246,7 +246,11 @@ fn group_works(pid: u32, processes: &[Process]) -> bool {
     })
 }
 
-/// 閉じてよいものの一覧（登録したもの → 使っていないアプリ → ほかのアプリ。それぞれメモリの多い順）
+/// これより小さいアプリは、置きっぱなしでも先には閉じない（閉じてもほとんど空かない）
+pub const SMALL_GB: f64 = 0.2;
+
+/// 閉じてよいものの一覧。登録したもの（メモリの多い順）→ 使っていないアプリ（長く使っていない順。小さいものは最後）
+/// → ほかのアプリ（メモリの多い順）
 pub fn candidates(processes: &[Process], settings: &Settings, self_pid: u32, pid_files: &HashMap<String, u32>) -> Vec<Candidate> {
     let s = settings.normalized();
     let (mut registered, mut idle, mut apps) = (vec![], vec![], vec![]);
@@ -266,9 +270,10 @@ pub fn candidates(processes: &[Process], settings: &Settings, self_pid: u32, pid
     }
     let by_gb = |a: &Candidate, b: &Candidate| b.gb.partial_cmp(&a.gb).unwrap_or(std::cmp::Ordering::Equal);
     registered.sort_by(by_gb);
-    // 置きっぱなしの可能性が高い＝長く使っていない順。閉じてもほとんど空かない小さいものは最後
-    idle.sort_by(|a: &Candidate, b: &Candidate| {
-        (b.gb >= SMALL_GB).cmp(&(a.gb >= SMALL_GB)).then(b.idle_seconds.unwrap_or(0.0).total_cmp(&a.idle_seconds.unwrap_or(0.0))).then(by_gb(a, b))
+    idle.sort_by(|a, b| {
+        let small = |c: &Candidate| c.gb < SMALL_GB;
+        let unused = |c: &Candidate| c.idle_seconds.unwrap_or(0.0);
+        small(a).cmp(&small(b)).then(unused(b).total_cmp(&unused(a))).then(b.gb.total_cmp(&a.gb))
     });
     apps.sort_by(by_gb);
     registered.into_iter().chain(idle).chain(apps).collect()
@@ -400,22 +405,16 @@ mod tests {
         assert_eq!(found, vec![600, 700, 800]);
     }
 
-    /// 2026-12-14 Louis：開きっぱなしの可能性が高いものから順に閉じる（Mac 版と同じ）
+    /// 2026-12-28：AI の返事を待つ間に lis Office が後ろに回っても、閉じない
     #[test]
-    fn longest_unused_first_and_working_apps_are_left_alone() {
-        let a = |pid: u32, gb: f64, hours: f64| app(pid, "a.exe", "C:\\Users\\a\\a.exe", gb, hours * 3600.0);
-        let list = vec![
-            a(10, 3.0, 1.0),
-            a(11, 0.5, 8.0),
-            a(12, 0.05, 20.0),
-            Process { is_working: true, ..a(13, 2.0, 9.0) },
-            a(14, 1.0, 9.0),
-            Process { parent: 14, is_working: true, ..p(15, "h.exe", "C:\\Users\\a\\h.exe", 0.1) },
-        ];
-        let c = candidates(&list, &settings(true), ME, &HashMap::new());
-        let of = |k: Kind| c.iter().filter(|c| c.kind == k).map(|c| c.pid).collect::<Vec<_>>();
-        assert_eq!(of(Kind::IdleApp), vec![11, 10, 12]);
-        assert_eq!(of(Kind::App), vec![13, 14], "裏で働いているもの（手伝いのプログラムも見る）は自動では閉じない");
+    fn never_closes_lis_office() {
+        let mut office = list().into_iter().find(|p| p.pid == 700).unwrap();
+        office.name = "lis-office.exe".into();
+        office.app_id = None;
+        assert!(is_protected(&office, ME, &[]));
+        office.name = "other.exe".into();
+        office.display_name = None;
+        assert!(!is_protected(&office, ME, &[]));
     }
 
     #[test]
@@ -426,6 +425,18 @@ mod tests {
         assert_eq!(c[1].kind, Kind::IdleApp);
         assert!((c[1].gb - 2.0).abs() < 1e-9, "手伝いのプログラムの分も数える");
         assert_eq!(c[2].kind, Kind::App, "1 分前に使ったアプリは自動では閉じない");
+    }
+
+    /// 開きっぱなしの可能性が高いものから順に閉じる
+    #[test]
+    fn longest_unused_first_and_working_apps_are_left_alone() {
+        let a = |pid: u32, gb: f64, hours: f64, working: bool| Process { is_working: working, ..app(pid, &format!("a{pid}.exe"), &format!("C:\\Apps\\a{pid}.exe"), gb, hours * 3600.0) };
+        let helper = Process { parent: 14, is_working: true, ..p(15, "helper.exe", "C:\\Apps\\h.exe", 0.1) };
+        let list = [a(10, 3.0, 1.0, false), a(11, 0.5, 8.0, false), a(12, 0.05, 20.0, false), a(13, 2.0, 9.0, true), a(14, 1.0, 9.0, false), helper];
+        let c = candidates(&list, &settings(true), ME, &HashMap::new());
+        let pids = |k: Kind| c.iter().filter(|c| c.kind == k).map(|c| c.pid).collect::<Vec<_>>();
+        assert_eq!(pids(Kind::IdleApp), vec![11, 10, 12], "長く使っていない順。ほとんど空かない小さいものは最後");
+        assert_eq!(pids(Kind::App), vec![13, 14], "裏で働いているもの（手伝いのプログラムも見る）は自動では閉じない");
     }
 
     #[test]

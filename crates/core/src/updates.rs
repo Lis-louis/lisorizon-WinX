@@ -14,7 +14,7 @@ pub fn pages() -> String {
     format!("https://github.com/{REPOSITORY}/releases/")
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Release {
     pub version: String,
     /// リリースのページ（GitHub）
@@ -24,7 +24,7 @@ pub struct Release {
     pub installer: Option<Installer>,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Installer {
     pub name: String,
     pub url: String,
@@ -100,14 +100,23 @@ pub async fn latest(current: &str) -> anyhow::Result<Option<Release>> {
     Ok(parse(&r.bytes().await?))
 }
 
+/// 前に取ってきたインストーラーがそのまま残っていれば、その場所（SHA-256 が合うものだけ）
+pub fn downloaded(i: &Installer, dir: &Path) -> Option<PathBuf> {
+    if i.name.contains(['/', '\\']) {
+        return None;
+    }
+    let p = dir.join(&i.name);
+    (p.is_file() && sha256_file(&p).ok()? == i.sha256).then_some(p)
+}
+
 /// インストーラーを `dir` に取ってくる。SHA-256 が合わなければ消して失敗にする。
 /// 前に取って合っているものがあれば、それを使う
 pub async fn download(i: &Installer, dir: &Path, current: &str) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let dest = dir.join(&i.name);
-    if dest.is_file() && sha256_file(&dest)? == i.sha256 {
-        return Ok(dest);
+    if let Some(p) = downloaded(i, dir) {
+        return Ok(p);
     }
+    let dest = dir.join(&i.name);
     // 古い版のインストーラーは消す（入れたときの記録 update.log は残す）
     for e in std::fs::read_dir(dir)?.flatten() {
         let p = e.path();
@@ -166,6 +175,21 @@ mod tests {
         assert!(is_newer("0.5.1", "0.5"));
         assert!(!is_newer("0.5", "0.5.0"));
         assert!(!is_newer("0.4.9", "0.5"));
+    }
+
+    #[test]
+    fn finds_a_finished_download() {
+        let dir = std::env::temp_dir().join(format!("lisorizon-updates-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("setup.exe");
+        std::fs::write(&file, b"abc").unwrap();
+        let mut i = Installer { name: "setup.exe".into(), url: String::new(), size: 3, sha256: sha256_file(&file).unwrap() };
+        assert_eq!(downloaded(&i, &dir), Some(file.clone()));
+        std::fs::write(&file, b"abcd").unwrap();
+        assert_eq!(downloaded(&i, &dir), None);
+        i.name = r"..\setup.exe".into();
+        assert_eq!(downloaded(&i, &dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

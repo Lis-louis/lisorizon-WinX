@@ -1,0 +1,8 @@
+name: "Request (English)"
+description: "A feature you would like, or something hard to use"
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes: { label: "What you want to do, and what makes it difficult now" }
+    validations: { required: true }

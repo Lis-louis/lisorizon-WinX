@@ -77,7 +77,7 @@ pub struct General {
     pub check_updates: bool,
     /// 新しい版を自動で取ってきて、次に終了したときに入れる
     pub auto_update: bool,
-    /// サインインしたら、窓を出さずに API を始める（初めからオン。2026-12-14）
+    /// サインインしたら、窓を出さずに API を始める（初めからオン）
     pub open_at_login: bool,
 }
 impl Default for General {
@@ -260,7 +260,7 @@ impl Default for Api {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Cli {
-    /// 端末の lisorizon コマンドを入れておく（初めからオン。「外す」でオフになる。2026-12-14）
+    /// 端末の lisorizon コマンドを入れておく（初めからオン。「外す」でオフになる）
     pub install: bool,
     /// 動いていなければ、アプリを窓なしで起こす
     pub launch_app: bool,
@@ -450,7 +450,7 @@ pub mod paths {
     pub fn model_log() -> PathBuf {
         logs().join("models.log")
     }
-    /// 試験など、ふだんと別の場所で動かしているか（サインイン時の起動・PATH など、PC 全体のものに触らない）
+    /// 試験など、ふだんと別の場所で動かしているか（サインイン時の起動・PATH など、Windows 全体のものに触らない）
     pub fn is_custom_home() -> bool {
         std::env::var("LISORIZON_HOME").is_ok_and(|h| !h.is_empty())
     }
@@ -583,14 +583,14 @@ mod tests {
         assert!(c.general.check_updates);
     }
 
-    /// 2026-12-14 Louis：サインイン時の起動と CLI は初めからオン。前の版の設定（項目が無い）でもオンになり、切ったら切ったまま
+    /// サインイン時の起動と CLI は初めからオン。前の版の設定（項目が無い）でもオンになり、切ったら切ったまま
     #[test]
     fn login_and_cli_are_on_by_default() {
         let old: AppConfig = serde_json::from_str(r#"{"general":{"keepRunning":true},"cli":{"launchApp":true}}"#).unwrap();
         assert!(old.general.open_at_login && old.cli.install && old.general.keep_running);
         let c = file::set(&old, "general.openAtLogin", "false").unwrap();
         let c = file::set(&c, "cli.install", "false").unwrap();
-        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        let back: AppConfig = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
         assert!(!back.general.open_at_login && !back.cli.install);
     }
 

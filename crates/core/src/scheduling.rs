@@ -170,32 +170,6 @@ pub enum PoolPlan {
     TooSoon(f64),
 }
 
-/// メモリが足りなくて降ろした直後は、同じ大きさ以上のモデルを読み込むのに、いつもより広い空きを求める。
-/// 空きぎりぎりで載せると、ほかのアプリが押されて警告が出て、また降ろす。これをくり返すと SSD と時間のむだになる（2026-12-14）
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct PressureMargin {
-    /// 降ろした中でいちばん大きいモデル（GB）。これより小さいモデルには足さない
-    from_gb: f64,
-    until: f64,
-}
-
-impl PressureMargin {
-    /// 足す空き（GB）
-    pub const GB: f64 = 2.0;
-    /// 足しておく時間（秒）
-    pub const SECONDS: f64 = 1800.0;
-
-    /// メモリのために降ろした（sizes：降ろしたモデルの大きさ GB）
-    pub fn unloaded(&mut self, sizes: &[f64], now: f64) {
-        let Some(largest) = sizes.iter().copied().max_by(f64::total_cmp) else { return };
-        self.from_gb = if now < self.until { self.from_gb.min(largest) } else { largest };
-        self.until = now + Self::SECONDS;
-    }
-    pub fn extra_gb(&self, gb: f64, now: f64) -> f64 {
-        if now < self.until && gb >= self.from_gb { Self::GB } else { 0.0 }
-    }
-}
-
 /// モデルの重みに加えて、計算の作業に要るメモリの見込み
 pub const OVERHEAD: f64 = 1.15;
 /// 読み込んだあとも、ほかのアプリのために空けておくメモリ（GB）
@@ -292,88 +266,6 @@ impl Admission {
     }
 }
 
-/// モデルを読み込む順番待ち（キュー）。ほかのアプリの頼みは、断らずに順番が来るまで待つ（必ず実行する）。
-/// ほかのアプリが読み込んだモデルは、使われずに「使っていないモデルを降ろす」時間がたって自然に降りるまで待ち、無理に降ろさない
-pub mod queue {
-    use super::PoolPlan;
-    use crate::error::APIError;
-
-    /// 待っている理由
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Reason {
-        /// 前の頼みが読み込み中（列に並んでいる）
-        Queued,
-        /// 使い中のモデルが空くのを待つ
-        ModelInUse,
-        /// ほかのアプリが最近使ったモデルが、使われずに降りるのを待つ
-        ModelRecentlyUsed,
-        /// 空きメモリが足りない
-        Memory,
-        /// PC の保護（熱・メモリ）で止まっている・降ろした直後
-        Protection,
-    }
-
-    impl Reason {
-        pub fn as_str(&self) -> &'static str {
-            match self {
-                Reason::Queued => "queued",
-                Reason::ModelInUse => "model_in_use",
-                Reason::ModelRecentlyUsed => "model_recently_used",
-                Reason::Memory => "memory",
-                Reason::Protection => "protection",
-            }
-        }
-    }
-
-    #[derive(Clone, Debug, PartialEq)]
-    pub enum Step {
-        /// もう読み込んである
-        Ready,
-        /// 読み込んでよい（evict を降ろしてから）
-        Load(Vec<String>),
-        /// 待ってから見直す（秒）
-        Wait(Reason, f64),
-        /// 待っても読み込めない（大きすぎる・待ちすぎ・アプリの中の頼み）
-        Fail(APIError),
-    }
-
-    /// ほかのアプリの頼みが待つ上限（秒）。モデルが降りるのを待っても、ふつうはこの中に収まる
-    pub const MAX_WAIT: f64 = 1800.0;
-    /// アプリの中の頼み（画面・CLI ではない）が待つ上限（秒。今までと同じ）
-    pub const IN_APP_MAX_WAIT: f64 = 600.0;
-
-    /// 入れ替えの計画を、キューで待つか進むかにする
-    pub fn step(plan: PoolPlan, from_app: bool, waited: f64) -> Step {
-        match plan {
-            PoolPlan::Ready => Step::Ready,
-            PoolPlan::Load(evict) => Step::Load(evict),
-            PoolPlan::TooLarge => Step::Fail(APIError::new(400, "the model is too large for the memory limit")),
-            PoolPlan::Wait => wait_or_fail(Reason::ModelInUse, 0.5, from_app, waited),
-            PoolPlan::TooSoon(s) => wait_or_fail(Reason::ModelRecentlyUsed, s.clamp(0.5, 5.0), from_app, waited),
-        }
-    }
-
-    /// 読み込もうとしたが、保護・空きメモリで止められたとき。ほかのアプリの頼みは待つ。アプリの中の頼みは今までどおり断る
-    pub fn blocked(reason: Reason, error: APIError, from_app: bool, waited: f64) -> Step {
-        if !from_app {
-            return Step::Fail(error);
-        }
-        wait_or_fail(reason, 5.0, true, waited)
-    }
-
-    fn wait_or_fail(r: Reason, seconds: f64, from_app: bool, waited: f64) -> Step {
-        if waited > if from_app { MAX_WAIT } else { IN_APP_MAX_WAIT } {
-            return Step::Fail(APIError::new(503, format!("waited too long for the model ({}); try again later", r.as_str())).with_code(APIError::QUEUE_TIMEOUT).retry(60));
-        }
-        Step::Wait(r, seconds)
-    }
-
-    /// 待っている頼みの、ストリームに流す知らせ（SSE のコメント行。OpenAI の読み手は読み飛ばす）
-    pub fn keep_alive(r: Reason, position: usize, waited: f64) -> String {
-        format!(": lisorizon queue reason={} position={position} waited={}\n\n", r.as_str(), waited as u64)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,51 +285,6 @@ mod tests {
         // 大きいモデルは並べない
         assert_eq!(plan("big", 5.0, &[e("a", 1.0, false, 1.0, 500.0)], 20.0, 5.0, 0.0), PoolPlan::Load(vec!["a".into()]));
         assert_eq!(plan("small", 1.0, &[e("big", 5.0, false, 1.0, 500.0)], 20.0, 5.0, 0.0), PoolPlan::Load(vec!["big".into()]));
-    }
-
-    // キュー：ほかのアプリの頼みは断らずに待つ。ほかのアプリのモデルは、使われずに降りる時間がたつまで降ろさない
-    /// 載せてはすぐ降ろすのをくり返さない（Mac 版と同じ）
-    #[test]
-    fn needs_more_room_after_a_pressure_unload() {
-        let mut m = PressureMargin::default();
-        assert_eq!(m.extra_gb(11.2, 0.0), 0.0);
-        m.unloaded(&[11.2, 0.4], 100.0);
-        assert_eq!((m.extra_gb(11.2, 401.0), m.extra_gb(15.0, 401.0)), (2.0, 2.0));
-        assert_eq!(m.extra_gb(4.8, 401.0), 0.0); // 小さいモデルは今までどおり
-        assert_eq!(m.extra_gb(11.2, 100.0 + PressureMargin::SECONDS), 0.0); // 30 分たてば戻る
-        m.unloaded(&[4.8], 1000.0);
-        assert_eq!((m.extra_gb(4.8, 1001.0), m.extra_gb(0.4, 1001.0)), (2.0, 0.0));
-        m.unloaded(&[], 2700.0);
-        assert_eq!(m.extra_gb(11.2, 2801.0), 0.0); // 何も降ろしていなければ延びない
-    }
-
-    #[test]
-    fn queue_waits_instead_of_refusing() {
-        use super::queue::{self, Reason, Step};
-        let five = 300.0;
-        // 鈴の gpt-oss を 30 秒前に使った：E4B は断らずに待つ（今までは model_in_use で断っていた）
-        let p = plan("e4b", 4.8, &[e("gpt-oss", 11.2, false, 1.0, 30.0)], 16.0, f64::INFINITY, five);
-        assert_eq!(p, PoolPlan::TooSoon(270.0));
-        assert_eq!(queue::step(p, true, 10.0), Step::Wait(Reason::ModelRecentlyUsed, 5.0));
-        // 5 分使われなかったら、降ろして読み込む
-        let later = plan("e4b", 4.8, &[e("gpt-oss", 11.2, false, 1.0, 301.0)], 16.0, f64::INFINITY, five);
-        assert_eq!(queue::step(later, true, 300.0), Step::Load(vec!["gpt-oss".into()]));
-        // 使い中なら空くのを待つ
-        assert_eq!(queue::step(PoolPlan::Wait, true, 0.0), Step::Wait(Reason::ModelInUse, 0.5));
-        // 30 分まで待ち、それより長ければ断る。アプリの中の頼みは 10 分
-        assert_eq!(queue::step(PoolPlan::Wait, true, 1799.0), Step::Wait(Reason::ModelInUse, 0.5));
-        match queue::step(PoolPlan::Wait, true, 1801.0) {
-            Step::Fail(e) => assert_eq!((e.status, e.code.as_deref()), (503, Some(APIError::QUEUE_TIMEOUT))),
-            s => panic!("待ちすぎで断らない: {s:?}"),
-        }
-        assert!(matches!(queue::step(PoolPlan::Wait, false, 601.0), Step::Fail(_)));
-        // 大きすぎるものは待たない
-        assert!(matches!(queue::step(PoolPlan::TooLarge, true, 0.0), Step::Fail(e) if e.status == 400));
-        // 空きメモリ・保護：ほかのアプリの頼みだけ待つ
-        let low = APIError::new(503, "low").with_code(APIError::MEMORY_LOW);
-        assert_eq!(queue::blocked(Reason::Memory, low.clone(), true, 0.0), Step::Wait(Reason::Memory, 5.0));
-        assert_eq!(queue::blocked(Reason::Memory, low.clone(), false, 0.0), Step::Fail(low));
-        assert_eq!(queue::keep_alive(Reason::ModelRecentlyUsed, 2, 42.7), ": lisorizon queue reason=model_recently_used position=2 waited=42\n\n");
     }
 
     #[test]

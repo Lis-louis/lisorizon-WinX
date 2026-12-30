@@ -21,8 +21,8 @@ fn quoted(p: &Path) -> String {
 }
 
 /// このアプリが終わるのを待ってから、インストーラーを窓なしで動かす PowerShell の文。
-/// 入れる場所はいまのアプリのフォルダ。`relaunch` なら入れたあとに開く。結果は updates\update.log に残す
-fn script(installer: &Path, exe: &Path, relaunch: bool, pid: u32) -> String {
+/// 入れる場所はいまのアプリのフォルダ。`relaunch` があれば、入れたあとにその引数で開く。結果は updates\update.log に残す
+fn script(installer: &Path, exe: &Path, relaunch: Option<&[&str]>, pid: u32) -> String {
     let dir = exe.parent().unwrap_or(Path::new("."));
     let name = installer.file_name().map(|n| n.to_string_lossy().replace('\'', "")).unwrap_or_default();
     let mut s = format!(
@@ -34,13 +34,16 @@ fn script(installer: &Path, exe: &Path, relaunch: bool, pid: u32) -> String {
         dest = quoted(Path::new(&format!("/D={}", dir.display()))),
         log = quoted(&folder().join("update.log")),
     );
-    if relaunch {
+    if let Some(args) = relaunch {
         s += &format!("; Start-Process -FilePath {}", quoted(exe));
+        if !args.is_empty() {
+            s += &format!(" -ArgumentList {}", args.iter().map(|a| quoted(Path::new(a))).collect::<Vec<_>>().join(","));
+        }
     }
     s
 }
 
-pub fn install_after_exit(installer: &Path, exe: &Path, relaunch: bool) -> std::io::Result<()> {
+pub fn install_after_exit(installer: &Path, exe: &Path, relaunch: Option<&[&str]>) -> std::io::Result<()> {
     let s = script(installer, exe, relaunch, std::process::id());
     let mut c = std::process::Command::new("powershell.exe");
     c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &s]);
@@ -61,9 +64,63 @@ pub fn install_after_exit(installer: &Path, exe: &Path, relaunch: bool) -> std::
     c.spawn().map(|_| ())
 }
 
+/// 前の更新の結果
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    /// 記録がない（PowerShell が動かなかったか、まだ終わっていない）
+    Missing,
+    /// インストーラーを始められなかった（終了コードがない）
+    NotStarted,
+    Exit(i32),
+}
+
+/// update.log から、その版のインストーラーの最後の結果を読む
+fn outcome(log: &str, version: &str) -> Outcome {
+    let name = format!(" lisorizon-winX_{version}_x64-setup.exe exit code");
+    let Some(line) = log.lines().rev().find(|l| l.contains(&name)) else { return Outcome::Missing };
+    let code = line.rsplit("exit code").next().unwrap_or("").trim();
+    code.parse().map(Outcome::Exit).unwrap_or(Outcome::NotStarted)
+}
+
+pub fn last_outcome(version: &str) -> Outcome {
+    let log = std::fs::read(folder().join("update.log")).unwrap_or_default();
+    outcome(&String::from_utf8_lossy(&log), version)
+}
+
+/// 入れられなかったことと、どうすればよいか
+pub fn failure_message(version: &str, o: &Outcome) -> String {
+    use lisorizon_core::lang::say;
+    let (ja, en) = match o {
+        Outcome::Exit(c) => (
+            format!("ファイルを入れ替えられませんでした（終了コード {c}）。ほかのプログラムが使っているのかもしれません。PC を再起動してから、もう一度試してください。"),
+            format!("The files couldn't be replaced (exit code {c}). Another program may be using them. Restart the PC and try again."),
+        ),
+        _ => (
+            "インストーラーを動かせませんでした。ウイルス対策ソフトに止められていないか確かめてください。".to_string(),
+            "The installer couldn't run. Check that your antivirus isn't blocking it.".to_string(),
+        ),
+    };
+    say(
+        &format!("新しい版 {version} を入れられませんでした。{ja}直らないときは、ダウンロードのページからインストーラーを入れてください。"),
+        &format!("Version {version} couldn't be installed. {en} If that doesn't help, run the installer from the download page."),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_last_outcome() {
+        let log = "2026-12-14T21:36:07 lisorizon-winX_0.1.15_x64-setup.exe exit code 2\r\n\
+                   2026-12-14T22:02:41 lisorizon-winX_0.1.16_x64-setup.exe exit code 2\r\n\
+                   2026-12-14T22:08:16 lisorizon-winX_0.1.16_x64-setup.exe exit code 0\r\n\
+                   2026-12-15T09:00:00 lisorizon-winX_0.1.17_x64-setup.exe exit code \r\n";
+        assert_eq!(outcome(log, "0.1.15"), Outcome::Exit(2));
+        assert_eq!(outcome(log, "0.1.16"), Outcome::Exit(0));
+        assert_eq!(outcome(log, "0.1.17"), Outcome::NotStarted);
+        assert_eq!(outcome(log, "0.1.1"), Outcome::Missing);
+    }
 
     #[test]
     fn quotes_paths_for_powershell() {
@@ -72,10 +129,12 @@ mod tests {
 
     #[test]
     fn script_waits_installs_and_relaunches() {
-        let s = script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), true, 42);
+        let s = script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), Some(&[]), 42);
         assert!(s.starts_with("$ErrorActionPreference='SilentlyContinue'; Wait-Process -Id 42"));
         assert!(s.contains(r"Start-Process -FilePath 'C:\u\setup.exe' -ArgumentList '/S','/D=C:\app' -Wait -PassThru"));
         assert!(s.ends_with(r"; Start-Process -FilePath 'C:\app\lisorizon-winX.exe'"));
-        assert!(!script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), false, 42).contains("lisorizon-winX.exe'"));
+        assert!(!script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), None, 42).contains("lisorizon-winX.exe'"));
+        let hidden = script(Path::new(r"C:\u\setup.exe"), Path::new(r"C:\app\lisorizon-winX.exe"), Some(&["--serve", "--hidden"]), 42);
+        assert!(hidden.ends_with(r"; Start-Process -FilePath 'C:\app\lisorizon-winX.exe' -ArgumentList '--serve','--hidden'"));
     }
 }

@@ -50,7 +50,13 @@ Work in progress.
 
 ## Install
 
-1. Download `lisorizon-winX_…_x64-setup.exe` from [Releases](https://github.com/Lis-louis/lisorizon-WinX/releases)
+| Your computer | Download | Size |
+|---|---|---|
+| Windows 10 (22H2) or 11, 64-bit | [**lisorizon-winX_0.1.17_x64-setup.exe**](https://github.com/Lis-louis/lisorizon-WinX/releases/download/v0.1.17/lisorizon-winX_0.1.17_x64-setup.exe) | about 16 MB |
+
+[What's new](https://github.com/Lis-louis/lisorizon-WinX/releases/latest) · [Earlier versions](https://github.com/Lis-louis/lisorizon-WinX/releases)
+
+1. Download the `setup.exe` from the table above
 2. Run it and follow the steps (no administrator rights needed; it installs for your account only)
 3. Open lisorizon-winX from the Start menu
 
@@ -58,10 +64,12 @@ Work in progress.
 > If you trust where you got it, click **More info → Run anyway**.
 > PCs managed by a company or school may not allow it. You can also build it yourself.
 
+To check that your download is intact, compare the result of `Get-FileHash <file>` (Windows PowerShell) with `SHA256SUMS.txt` on the [release page](https://github.com/Lis-louis/lisorizon-WinX/releases/latest).
+
 **Updates (automatic)**: once a day the app asks GitHub for the latest version (it sends only the app's name and version).
 When a new version is out, the app downloads its installer and checks it against the SHA-256 GitHub reports.
 When it's ready you'll get a Windows notification, and **it's installed silently when you quit the app**.
-"Restart to Update to …" at the bottom of the sidebar installs it now and reopens the app. Settings, conversations and models stay.
+"Restart to Update to …" at the bottom of the sidebar installs it now and reopens the app. If you shut down the PC without quitting, it's installed by the automatic start the next time you sign in. Settings, conversations and models stay.
 To stop automatic installs, turn off "Install new versions automatically" in Settings → General (you'll then only be notified, with a link to the download page).
 
 Uninstall: remove lisorizon-winX in **Settings → Apps → Installed apps**. Downloaded models, settings and conversations stay
@@ -173,8 +181,8 @@ Settings are saved in `%LOCALAPPDATA%\lisorizon-winX\config.json` and shared by 
 
 ## CLI
 
-The `lisorizon` command for terminals (PowerShell, Command Prompt, Windows Terminal) is set up by default: opening an app installed with the installer adds its `bin` folder to your PATH. Open a new terminal to use it.
-You can remove it in Settings → CLI (once removed, it is not added again).
+The `lisorizon` command for terminals (PowerShell, Command Prompt, Windows Terminal) is set up by default: the installer adds the app's `bin` folder to your PATH (open a new terminal to use it). If that fails, the reason is shown in the app and in `%LOCALAPPDATA%\lisorizon-winX\logs\cli.log`.
+You can install or uninstall it in Settings → CLI; once uninstalled, it stays uninstalled.
 The AI runs through the app's API, so protection, memory limits and queueing all apply. If the app isn't running, it's started without a window.
 
 ```powershell
@@ -216,7 +224,7 @@ lisorizon help                         # everything
 When a model needs more memory than is free, lisorizon closes unused programs first and then loads it (Settings › Memory).
 
 - **Allowed to close**: items on this list are closed automatically and on API requests (asked to close their windows, then force-quit if they do not stop). They are matched by executable path or a pid file
-- **Unused apps**: only if you turn it on, apps are asked to close their windows, longest unused first (they ask about unsaved documents). Apps working in the background, such as playing audio or exporting, are left alone
+- **Unused apps**: only if you turn it on, apps you have not used for a while are asked to close their windows, longest unused first (they ask about unsaved documents). Apps working in the background, such as playing sound or computing, are left alone
 - **Other apps**: only when you press Close in the list in Settings
 - **Never closed**: Windows components (the Windows folder and Store apps), the app in front, other users' or service processes, lisorizon itself, and the never-close list (terminal and editor apps are on it from the start)
 
@@ -240,12 +248,14 @@ http://127.0.0.1:8081/v1
 | `GET /v1/videos`, `GET /v1/videos/{id}` | Your app's videos, and the status of one |
 | `GET /v1/videos/{id}/content` | The finished video (MP4) |
 | `DELETE /v1/videos/{id}` | Stops or deletes a video |
-| `GET /api/v1/status` | Protection, per-model state, queue length |
+| `GET /api/v1/status` | Protection, per-model state, queue |
 | `POST /api/v1/models/load` | Load a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unload a model (all of them without `model`) |
 | `POST /api/v1/models/pull` | Download from Hugging Face (`{"model": "author/name[:QUANT]"}`; progress in status `download`) |
 | `GET /api/v1/memory` | Free memory, and the running items on the "allowed to close" list |
 | `POST /api/v1/memory/reclaim` | Closes items on the "allowed to close" list to free memory (`{"need_gb": 2}` closes only what is needed; leave it out to close them all). Never closes other apps |
+| `POST /api/v1/web/search` | Searches the web with the provider set in Settings (`{"query": "..."}` → `results` with `title`, `url`, `snippet`). Returns 403 `web_disabled` when web access is off (from the next version) |
+| `POST /api/v1/web/fetch` | Reads a public web page as text (`{"url": "https://..."}` → `text`). Addresses inside this PC or your home network are refused (from the next version) |
 
 ```powershell
 curl.exe http://127.0.0.1:8081/v1/chat/completions `
@@ -283,20 +293,21 @@ curl.exe http://127.0.0.1:8081/v1/chat/completions -H "Authorization: Bearer lsk
 
 ### For app developers
 
-Several apps can share lisorizon-winX. Requests wait in a queue and are answered when their turn comes instead of being turned away (for up to 30 minutes).
+Many apps can share lisorizon-winX. Requests join a queue and are answered when their turn comes instead of being refused (up to 30 minutes).
 
-- While the AI is paused to protect the PC, free memory is short, or another request is using the model, the request waits until things settle.
-- For 30 minutes after a model is unloaded because memory ran low, loading a model of the same size or larger waits for 2 GB more free memory than usual, so models aren't loaded only to be unloaded again.
-- A model another app loaded is not unloaded until it has gone unused for the “Unload unused models after” time, so models don't keep reloading. A model last used by the same API key is swapped right away.
-- For `stream: true` requests, a comment line `: lisorizon queue reason=… position=… waited=…` arrives every 10 seconds while waiting (OpenAI clients skip it). Use a long client timeout (30 minutes or more).
-- `queue` in `GET /api/v1/status` lists waiting requests: model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited. For `memory` it also shows how much is needed (`need_gb`) and free (`free_gb`).
-- In the same reply, `last_unload` shows the last unloaded models and why (`idle`, `replaced`, `requested`, `memory_pressure`, `swapping`, `swap_grew`, `protection`), and `cooldown_s` shows the seconds until models can load again after a protective unload.
+- While protection is pausing the AI, free memory is short, or another request is using a model, requests wait until things settle
+- After a model is unloaded because memory ran short, nothing is reloaded for 5 minutes, and for 30 minutes models of that size or larger wait for 2 GB more free memory than usual (so they aren't loaded and dropped over and over)
+- A model loaded by another app isn't swapped out until it has been idle for the "unload idle models" time. Models last used with the same key are swapped without waiting (only when loading fails are idle models unloaded for a retry)
+- With `stream: true`, a comment line `: lisorizon queue reason=… position=… waited=…` arrives every 10 seconds while waiting (OpenAI clients skip it). Use a long connection timeout (30 minutes or more)
+- Once those lines have started, failures arrive as an `error` event in the stream instead of a status code
+- `queue` in `GET /api/v1/status` lists waiting requests with the model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited. For `memory` it also shows what is needed (`need_gb`) and free (`free_gb`)
+- `last_unload` in the same reply shows the last unloaded models and why (`idle`, `replaced`, `requested`, `memory_pressure`, `swapping`, `swap_grew`, `protection`); `cooldown_s` is the seconds until models can be loaded again after a protective unload
 
 | Status | `error.code` | Meaning |
 |---|---|---|
-| 503 | `queue_timeout` | The turn did not come within 30 minutes |
+| 503 | `queue_timeout`, `protection_paused` | Its turn didn't come, or protection stayed on, for 30 minutes |
 | 429 | `too_many_requests` | This app already has 4 requests (16 in all) running or waiting |
-| 503 | `protection_paused`, `memory_low`, `model_cooldown`, `model_in_use` | Returned by 0.1.14 and earlier (newer versions wait instead) |
+| 503 | `memory_low`, `model_cooldown`, `model_in_use` | Returned by 0.1.14 and earlier (newer versions wait instead) |
 
 - These replies carry a `Retry-After` header and `error.retry_after` (seconds). Wait at least that long before retrying; don't retry in a tight loop
 - Requests with the same priority take turns between apps
@@ -309,7 +320,7 @@ Several apps can share lisorizon-winX. Requests wait in a queue and are answered
 
 - **Keeps running in the notification area when the window is closed**: closing the window doesn't stop the API. Open or quit from the icon in the taskbar's notification area
 - **At sign-in, start the API without opening a window**: on by default. Opening an app installed with the installer registers it in your account's startup items (`HKCU\…\Run` in the registry). Turning it off removes it
-- **Model log**: why models were loaded, kept waiting or unloaded is written to `%LOCALAPPDATA%\lisorizon-winX\logs\models.log` (on this PC only, never chat content; a new file starts at 1 MB and one older file is kept)
+- **Loading log**: why models were loaded, waited or unloaded, and why protection paused (with the temperature and free memory), is kept in `%LOCALAPPDATA%\lisorizon-winX\logs\models.log` (only on this PC, never conversation content; a new file every 1 MB, keeping one older file)
 
 ## Good to know
 
@@ -350,6 +361,10 @@ cli/             the CLI (the lisorizon command)
 scripts/         build and packaging tools
 assets/          icon and the lisorizon logo
 ```
+
+## Problems and requests
+
+Please use [Issues](https://github.com/Lis-louis/lisorizon-WinX/issues/new/choose). **Anyone can read them, so do not include chat contents, API keys, or personal information.** Report security problems as described in [SECURITY](SECURITY.md).
 
 ## License
 

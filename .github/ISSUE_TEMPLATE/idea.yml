@@ -1,0 +1,8 @@
+name: "要望"
+description: "足してほしい機能、使いにくい所"
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes: { label: "したいことと、今困っていること" }
+    validations: { required: true }

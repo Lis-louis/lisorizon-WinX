@@ -429,10 +429,10 @@ pub fn cli_installed() -> Option<String> {
 }
 #[tauri::command]
 pub fn cli_install(app: S, install: bool) -> String {
-    let message = if install { crate::cli_install::install() } else { crate::cli_install::uninstall() };
-    // できたときだけ設定に残す（外したら、次に開いたときに、また入れない）
+    let message = if install { crate::cli_install::install() } else { crate::cli_install::uninstall() }.unwrap_or_else(|e| e);
+    // 外したら、次に開いたときにまた入れない
     if crate::cli_install::installed().is_some() == install {
-        let mut c = app.inner().ui.lock().config.clone();
+        let mut c = app.ui.lock().config.clone();
         c.cli.install = install;
         app.inner().set_config(c);
     }

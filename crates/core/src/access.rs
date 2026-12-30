@@ -137,6 +137,34 @@ pub fn reclaim_need(body: &[u8]) -> Result<Option<f64>, APIError> {
     }
 }
 
+/// Web を探す・ページを読む頼み（POST /api/v1/web/search・/api/v1/web/fetch）
+#[derive(Debug, Clone, PartialEq)]
+pub enum WebRequest {
+    Search(String),
+    Fetch(String),
+}
+
+impl WebRequest {
+    pub fn search(body: &[u8]) -> Result<Self, APIError> {
+        text_field(body, "query", 500).map(Self::Search)
+    }
+    pub fn fetch(body: &[u8]) -> Result<Self, APIError> {
+        text_field(body, "url", 4000).map(Self::Fetch)
+    }
+}
+
+fn text_field(body: &[u8], name: &str, limit: usize) -> Result<String, APIError> {
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
+    let Some(o) = v.as_object() else { return Err(APIError::new(400, "body must be a JSON object")) };
+    let Some(s) = o.get(name).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(APIError::new(400, format!("{name} is required")));
+    };
+    if s.chars().count() > limit {
+        return Err(APIError::new(400, format!("{name} is too long")));
+    }
+    Ok(s.to_string())
+}
+
 pub fn manage_model(body: &[u8]) -> Result<Option<String>, APIError> {
     if body.is_empty() {
         return Ok(None);
@@ -175,6 +203,12 @@ mod tests {
         assert_eq!(reclaim_need(br#"{"need_gb":2.5}"#).unwrap(), Some(2.5));
         assert!(reclaim_need(br#"{"need_gb":-1}"#).is_err());
         assert!(reclaim_need(br#"{"need_gb":"x"}"#).is_err());
+        assert_eq!(WebRequest::search(r#"{"query":" 天気 "}"#.as_bytes()).unwrap(), WebRequest::Search("天気".into()));
+        assert_eq!(WebRequest::fetch(br#"{"url":"https://example.com"}"#).unwrap(), WebRequest::Fetch("https://example.com".into()));
+        for bad in ["", "[]", "{}", r#"{"query":""}"#, r#"{"query":1}"#] {
+            assert_eq!(WebRequest::search(bad.as_bytes()).unwrap_err().status, 400);
+        }
+        assert!(WebRequest::search(format!(r#"{{"query":"{}"}}"#, "あ".repeat(501)).as_bytes()).is_err());
         assert_eq!(manage_model(br#"{"model":"m"}"#).unwrap(), Some("m".into()));
         assert!(manage_model(br#"{"model":""}"#).is_err());
         assert!(manage_model(b"[]").is_err());

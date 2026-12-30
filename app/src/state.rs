@@ -13,7 +13,7 @@ use lisorizon_core::governor::{uptime, Governor, GovernorPacer, Pacer};
 use lisorizon_core::lang::say;
 use lisorizon_core::memory_guard::{GuardAction, GuardModel, GuardReason, MemoryGuard};
 use lisorizon_core::memory_reclaim;
-use lisorizon_core::model_log::{memory_detail, ModelLog, UnloadReason};
+use lisorizon_core::model_log::{ModelLog, UnloadReason};
 use lisorizon_core::protection::{Decision, HaltReason, Reading};
 use lisorizon_core::scheduling::{self as sched, Priority};
 use lisorizon_core::tools::{self, mcp::MCPHub};
@@ -38,8 +38,8 @@ use uuid::Uuid;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// 終わったあとに入れるインストーラー（インストーラー、アプリ、開き直すか）
-pub static UPDATE_ON_EXIT: Mutex<Option<(PathBuf, PathBuf, bool)>> = Mutex::new(None);
+/// 終わったあとに入れるインストーラー（インストーラー、アプリ、開き直すならその引数）
+pub static UPDATE_ON_EXIT: Mutex<Option<(PathBuf, PathBuf, Option<&'static [&'static str]>)>> = Mutex::new(None);
 /// PC のメモリのこの割合以上を使うモデルは、1 つだけ動かす（最低限の保護。設定では変えない）
 pub const LARGE_SHARE: f64 = 0.4;
 
@@ -61,6 +61,15 @@ struct Shared {
 struct Memo {
     last_update_check: i64,
     notified_version: String,
+    /// 取ってきた新しい版。終了せずに PC を切っても、次の起動で忘れずに入れる
+    pending_update: Option<Release>,
+    /// サインイン時の起動で入れてみた版（失敗しても、起動のたびにくり返さない）
+    tried_version: String,
+    /// 終了するときに入れ始めた版と時刻。次の起動でまだ古い版なら、失敗を知らせる
+    attempted_version: String,
+    attempted_at: i64,
+    /// CLI を入れられなかったと画面で知らせた版（同じ版では一度だけ）
+    cli_error_version: String,
     /// 定期実行を前に動かした日（id → "YYYY-MM-DD"）
     schedule_runs: HashMap<String, String>,
 }
@@ -127,6 +136,8 @@ pub struct Ui {
     pub training: training::Desk,
     allowed: HashMap<Uuid, HashSet<String>>,
     swap_halt_since: Option<Instant>,
+    /// 保護で止まり始めた時刻と理由（記録に残すため）
+    halted: Option<(Instant, Vec<HaltReason>)>,
     guard: MemoryGuard,
     closing: bool,
     switching: bool,
@@ -200,10 +211,10 @@ impl App {
         let cfg = config::file::load().unwrap_or_default().normalized();
         let _ = config::file::save(&cfg);
         let sensors = SensorReader::new();
-        let (open_at_login, install_cli) = (cfg.general.open_at_login, cfg.cli.install);
         let governor = Governor::new(cfg.protection.level.settings(), move || sensors.read());
-        let pool = ModelPool::new(Policy::default(), Some(ModelLog::new(paths::model_log(), 1_000_000)));
-        pool.log(&format!("start version={VERSION} hidden={hidden}"));
+        let log = ModelLog::new(paths::model_log());
+        log.write(&format!("start version={VERSION} hidden={hidden}"));
+        let pool = ModelPool::new(Policy::default(), move |line| log.write(line));
         let memory = Arc::new(MemoryStore::new(paths::memory()));
         let store = ConversationStore::new(paths::conversations());
         let keys = load_keys();
@@ -250,6 +261,7 @@ impl App {
             training: Default::default(),
             allowed: HashMap::new(),
             swap_halt_since: None,
+            halted: None,
             closing: false,
             switching: false,
             reclaim_candidates: vec![],
@@ -312,22 +324,40 @@ impl App {
         app.refresh();
         app.reload_list();
         *app.config_stamp.lock() = stamp(&paths::config());
-        // サインイン時の起動と CLI は、初めからオン。自動で入れるのは、インストーラーで入れたアプリだけ（開発中のビルドでは変えない）
-        let installed = crate::updater::installed().is_some() && !paths::is_custom_home();
-        if !open_at_login {
+        app.apply_startup();
+        app
+    }
+
+    /// サインイン時の起動と lisorizon コマンド（どちらも初めからオン）を、設定に合わせる。
+    /// 自動で入れるのは、インストーラーで入れたアプリだけ（開発中のビルドや試験では、Windows 全体の設定を変えない）
+    fn apply_startup(&self) {
+        let (login, cli) = {
+            let ui = self.ui.lock();
+            (ui.config.general.open_at_login, ui.config.cli.install)
+        };
+        let installed = crate::updater::installed().is_some();
+        if !login {
             login::set(false);
         } else if installed || login::is_on() {
-            login::set(true); // アプリを動かしたときは場所を直す
+            login::set(true); // アプリを動かしたときに場所を直す
         }
-        if install_cli && installed {
-            // ほかの窓への知らせに時間がかかることがあるので、別のスレッドで入れる
-            std::thread::spawn(|| {
-                if crate::cli_install::installed().is_none() {
-                    let _ = crate::cli_install::install();
+        if cli && installed && !paths::is_custom_home() && crate::cli_install::installed().is_none() {
+            if let Err(e) = crate::cli_install::install() {
+                // memo を放してから ui を取る（ほかでは ui → memo の順に取る）
+                let first = {
+                    let mut m = self.memo.lock();
+                    let first = m.cli_error_version != VERSION;
+                    if first {
+                        m.cli_error_version = VERSION.into();
+                        m.save();
+                    }
+                    first
+                };
+                if first {
+                    self.ui.lock().error = Some(say(&format!("端末の lisorizon コマンドを入れられませんでした。{e}"), &format!("Couldn't install the lisorizon terminal command. {e}")));
                 }
-            });
+            }
         }
-        app
     }
 
     /// 起動の指定：--serve（API を始める）・--load-model <名前>
@@ -525,6 +555,7 @@ impl App {
         };
         let limits = chat.map(|m| (self.pool.context_limit(&m, TaskKind::Chat), self.pool.context_limit(&m, TaskKind::Work)));
         self.ui.lock().limits = limits;
+        self.log_pauses(&decision, &reading);
         self.guard_memory(&reading).await;
         let idle = self.ui.lock().config.models.unload_after_minutes.max(1) * 60;
         self.embedders.tidy(idle as f64).await;
@@ -570,6 +601,30 @@ impl App {
         self.emit_state();
     }
 
+    /// 保護で止まった・再開したことと、そのときの温度・メモリを残す（「よく止まる」と言われたとき、何が原因かをたどれるように）
+    fn log_pauses(&self, decision: &Decision, reading: &Reading) {
+        let line = {
+            let mut ui = self.ui.lock();
+            let before = ui.halted.as_ref().map(|(_, r)| r.clone()).unwrap_or_default();
+            if before == decision.reasons {
+                return;
+            }
+            let codes = decision.reasons.iter().map(|r| r.code()).collect::<Vec<_>>().join(",");
+            let temp = reading.chip_c.map(|c| format!(" chip_c={c:.0}")).unwrap_or_default();
+            let battery = reading.battery_percent.filter(|_| reading.on_battery).map(|p| format!(" battery={p}")).unwrap_or_default();
+            let detail = format!("{temp}{battery} {}", memory_detail(reading));
+            if decision.is_halted() {
+                let since = ui.halted.as_ref().map(|(t, _)| *t).unwrap_or_else(Instant::now);
+                ui.halted = Some((since, decision.reasons.clone()));
+                format!("pause reason={codes}{detail}")
+            } else {
+                let lasted = ui.halted.take().map(|(t, _)| t.elapsed().as_secs()).unwrap_or(0);
+                format!("resume paused_s={lasted}{detail}")
+            }
+        };
+        self.pool.log(&line);
+    }
+
     /// 使っていないモデルを降ろす。メモリの圧迫やスワップへの書き出しが始まったら、すぐ降ろす
     async fn guard_memory(self: &Arc<Self>, reading: &Reading) {
         let action = {
@@ -590,13 +645,13 @@ impl App {
                         self.pool.unload(n, UnloadReason::Idle, "").await;
                     }
                 } else {
-                    self.pool.unload_for_protection(Some(names), r.into(), &memory_detail(reading)).await;
+                    self.pool.unload_for_protection(Some(names), unload_reason(r), &memory_detail(reading)).await;
                 }
                 r
             }
             GuardAction::UnloadAll(r) => {
                 self.stop();
-                self.pool.unload_for_protection(None, r.into(), &memory_detail(reading)).await;
+                self.pool.unload_for_protection(None, unload_reason(r), &memory_detail(reading)).await;
                 r
             }
         };
@@ -611,6 +666,86 @@ impl App {
     }
 
     // MARK: アップデート
+
+    /// これから新しい版を入れることを覚えておく
+    pub fn note_update_attempt(&self) {
+        let Some(v) = self.ui.lock().update.as_ref().map(|r| r.version.clone()) else { return };
+        let mut m = self.memo.lock();
+        m.attempted_version = v;
+        m.attempted_at = chrono::Utc::now().timestamp();
+        m.save();
+    }
+
+    /// 前に入れ始めた新しい版が入っていなければ、理由を画面に出す（一度だけ）
+    pub fn report_failed_update(&self) {
+        let message = {
+            let mut m = self.memo.lock();
+            if m.attempted_version.is_empty() {
+                return;
+            }
+            let failed = if updates::is_newer(&m.attempted_version, VERSION) {
+                let o = crate::updater::last_outcome(&m.attempted_version);
+                // まだ入れている途中かもしれないので、次の起動で確かめる
+                if o == crate::updater::Outcome::Missing && chrono::Utc::now().timestamp() - m.attempted_at < 180 {
+                    return;
+                }
+                Some(crate::updater::failure_message(&m.attempted_version, &o))
+            } else {
+                None
+            };
+            m.attempted_version.clear();
+            m.save();
+            failed
+        };
+        if let Some(e) = message {
+            self.ui.lock().error = Some(e);
+            self.emit_state();
+        }
+    }
+
+    /// 前に取ってきた新しい版を思い出す。サインイン時の起動なら、窓を出す前に入れて開き直す（true を返す）。
+    /// それ以外の起動では待たせず、終了したときか「今すぐ」で入れる
+    pub async fn restore_update(self: &Arc<Self>, at_login: bool) -> bool {
+        let Some(r) = self.memo.lock().pending_update.clone() else { return false };
+        if !updates::is_newer(&r.version, VERSION) {
+            // もう入っている
+            let mut m = self.memo.lock();
+            m.pending_update = None;
+            m.save();
+            return false;
+        }
+        let (Some(i), Some(exe)) = (r.installer.clone(), crate::updater::installed()) else { return false };
+        let found = tokio::task::spawn_blocking(move || updates::downloaded(&i, &crate::updater::folder())).await.ok().flatten();
+        let Some(path) = found else {
+            // 消えたり壊れたりしていれば、すぐに確かめ直す
+            let mut m = self.memo.lock();
+            m.pending_update = None;
+            m.last_update_check = 0;
+            m.save();
+            return false;
+        };
+        let auto = {
+            let mut ui = self.ui.lock();
+            ui.update = Some(r.clone());
+            ui.update_ready = Some(path.clone());
+            ui.config.general.auto_update
+        };
+        self.emit_state();
+        if !at_login || !auto {
+            return false;
+        }
+        {
+            let mut m = self.memo.lock();
+            if m.tried_version == r.version {
+                return false;
+            }
+            m.tried_version = r.version.clone();
+            m.save();
+        }
+        UPDATE_ON_EXIT.lock().replace((path, exe, Some(&["--serve", "--hidden", "--at-login"])));
+        crate::quit(&self.handle);
+        true
+    }
 
     pub async fn check_for_updates(self: &Arc<Self>, manual: bool) {
         {
@@ -694,7 +829,12 @@ impl App {
             let mut ui = self.ui.lock();
             ui.update_downloading = false;
             match &result {
-                Ok(path) => ui.update_ready = Some(path.clone()),
+                Ok(path) => {
+                    ui.update_ready = Some(path.clone());
+                    let mut m = self.memo.lock();
+                    m.pending_update = Some(r.clone());
+                    m.save();
+                }
                 Err(e) => {
                     eprintln!("update download failed: {e:#}");
                     // 取れなかったときは、ダウンロードのページを案内する
@@ -733,7 +873,7 @@ impl App {
     pub fn install_update_now(&self) {
         let Some(path) = self.ui.lock().update_ready.clone().filter(|p| p.is_file()) else { return };
         let Some(exe) = crate::updater::installed() else { return };
-        UPDATE_ON_EXIT.lock().replace((path, exe, true));
+        UPDATE_ON_EXIT.lock().replace((path, exe, Some(&[])));
         crate::quit(&self.handle);
     }
 
@@ -805,7 +945,7 @@ impl App {
         self.emit_state();
         let models = self.ui.lock().models.clone();
         self.pool.set_catalog(models);
-        // アプリの画面からの読み込みは、キューで待たずにすぐ（Mac 版と同じ）
+        // 画面からの頼みは、キューで待たせない（待つのはほかのアプリの頼みだけ）
         let r = self.pool.load(&m.name, false, None).await;
         {
             let mut ui = self.ui.lock();
@@ -1680,6 +1820,13 @@ impl App {
                         Box::pin(async move { app.api_reclaim(need).await })
                     })
                 },
+                web: {
+                    let app = self.clone();
+                    Arc::new(move |r| {
+                        let cfg = app.ui.lock().config.web.clone();
+                        Box::pin(async move { lisorizon_core::tools::web::answer(r, &cfg).await })
+                    })
+                },
             };
             match APIServer::start(port, ctx).await {
                 Ok(s) => {
@@ -1891,6 +2038,27 @@ impl App {
         v["approval"] = json!(approval);
         v
     }
+}
+
+fn unload_reason(r: GuardReason) -> UnloadReason {
+    match r {
+        GuardReason::Idle => UnloadReason::Idle,
+        GuardReason::Pressure => UnloadReason::MemoryPressure,
+        GuardReason::Swapping => UnloadReason::Swapping,
+        GuardReason::SwapGrew => UnloadReason::SwapGrew,
+    }
+}
+
+/// そのときの PC の様子（記録に残す）
+fn memory_detail(r: &Reading) -> String {
+    let mut v = vec![];
+    if let Some(g) = r.available_gb {
+        v.push(format!("free_gb={g:.1}"));
+    }
+    if let Some(g) = r.swap_gb {
+        v.push(format!("swap_gb={g:.1}"));
+    }
+    v.join(" ")
 }
 
 pub fn error_text(e: &anyhow::Error) -> String {

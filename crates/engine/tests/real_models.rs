@@ -20,7 +20,7 @@ fn info(name: &str, path: PathBuf, adapter: Option<PathBuf>) -> ModelInfo {
 #[tokio::test]
 #[ignore]
 async fn a_trained_model_answers_in_its_own_way() {
-    let pool = ModelPool::new(Policy::default(), None);
+    let pool = ModelPool::new(Policy::default(), |_| {});
     pool.set_catalog(vec![info("plain", file("LZ_CHAT"), None), info("plain+trained", file("LZ_CHAT"), Some(file("LZ_ADAPTER")))]);
     let mut answers = vec![];
     for name in ["plain", "plain+trained"] {
@@ -43,7 +43,7 @@ async fn a_trained_model_answers_in_its_own_way() {
 #[tokio::test]
 #[ignore]
 async fn embeddings_put_similar_sentences_close() {
-    let e = Embedders::new(ModelPool::new(Policy::default(), None));
+    let e = Embedders::new(ModelPool::new(Policy::default(), |_| {}));
     let m = info("embed", file("LZ_EMBED"), None);
     let texts = ["休暇の申請のしかた", "有給休暇は 3 日前までに申請する", "味噌汁の作り方"].map(String::from).to_vec();
     let (v, used) = e.embed(&m, texts, Priority::High, "test", Arc::new(NoPacer)).await.unwrap();
